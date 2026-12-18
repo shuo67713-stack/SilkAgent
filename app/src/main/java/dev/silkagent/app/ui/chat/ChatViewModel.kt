@@ -104,6 +104,7 @@ private fun protectedChanges(before: AppSettings, after: AppSettings): Set<Strin
 internal class SettingsAccess(
     private val read: suspend () -> AppSettings,
     private val write: suspend ((AppSettings) -> AppSettings) -> Unit,
+    private val displayed: () -> AppSettings = { AppSettings() },
 ) {
     private val lock = Mutex()
     private val failed = mutableSetOf<String>()
@@ -138,22 +139,73 @@ internal class SettingsAccess(
     ) = lock.withLock {
         if (installing) checkSaved(market = true, execution = false)
         var changes = if (channelSelection) setOf("模型渠道") else emptySet()
+        var entered = false
         try {
             write { previous ->
+                entered = true
                 transform(previous).also { next -> changes = changes + protectedChanges(previous, next) }
             }
             failed.removeAll(changes)
+            Unit
         } catch (ce: CancellationException) {
             throw ce
         } catch (problem: SettingsProblem) {
             // Optimistic validation rejected stale input before a write was attempted.
             throw problem
         } catch (_: Exception) {
-            failed.addAll(changes)
-            if (changes.isNotEmpty()) checkSaved(market = true, execution = true)
+            // DataStore may fail opening the file before invoking the transform.
+            // Classify that intent against the display only; never send or persist this fallback.
+            if (!entered && !installing) {
+                val before = displayed()
+                changes = changes + runCatching { protectedChanges(before, transform(before)) }.getOrDefault(emptySet())
+            }
+            if (!installing) failed.addAll(changes)
+            if (changes.isNotEmpty() && !installing) checkSaved(market = true, execution = true)
             throw SettingsProblem("设置保存失败，已保留原设置，请检查存储空间后重试")
         }
     }
+}
+
+internal fun mergeInstalledPlugin(
+    started: AppSettings, current: AppSettings, result: PluginInstallResult,
+): AppSettings {
+    val spec = result.spec ?: return current
+    if (!result.success) return current
+    val original = started.customPlugins.firstOrNull { it.id == spec.id }
+    val theme = result.compiledTheme
+    if (started.marketRoute() != current.marketRoute() ||
+        original != current.customPlugins.firstOrNull { it.id == spec.id } ||
+        (spec.id in started.enabledPlugins) != (spec.id in current.enabledPlugins) ||
+        (theme != null && started.customThemes.firstOrNull { it.id == theme.id } !=
+            current.customThemes.firstOrNull { it.id == theme.id })) {
+        throw SettingsProblem("市场来源或插件已变更，请刷新目录后重新确认安装")
+    }
+    return current.copy(
+        customPlugins = current.customPlugins.filterNot { it.id == spec.id } + spec,
+        enabledPlugins = if (original == null) current.enabledPlugins + spec.id else current.enabledPlugins,
+        customThemes = if (theme == null) current.customThemes else current.customThemes.filterNot { it.id == theme.id } + theme,
+        activeThemeId = if (theme != null && started.activeThemeId == current.activeThemeId &&
+            (original == null || spec.id in current.enabledPlugins)) theme.id else current.activeThemeId,
+    )
+}
+
+internal suspend fun SettingsAccess.installPlugin(
+    download: suspend (AppSettings) -> PluginInstallResult,
+): PluginInstallResult = try {
+    val started = latestSettings(market = true, execution = false)
+    // No settings lock across network, extraction, or progress callbacks.
+    val result = download(started)
+    if (result.success && result.spec != null) {
+        currentCoroutineContext().ensureActive()
+        saveSettings(installing = true) { current -> mergeInstalledPlugin(started, current, result) }
+    }
+    result
+} catch (ce: CancellationException) {
+    throw ce
+} catch (problem: SettingsProblem) {
+    PluginInstallResult(false, message = problem.guidance)
+} catch (_: Exception) {
+    PluginInstallResult(false, message = "安装未完成，请检查网络和本地存储后重试")
 }
 
 internal fun mergeTimeline(
@@ -343,7 +395,9 @@ class ChatViewModel(
     private val settingsAccess = SettingsAccess(
         read = { withContext(Dispatchers.Default) { settingsStore.settingsFlow.first() } },
         write = settingsStore::updateSettings,
+        displayed = ::displayedSettings,
     )
+    private fun displayedSettings() = uiState.value.settings
     private val activeTab = MutableStateFlow(WorkspaceViewTab.CHAT)
     private val bannerMessage = MutableStateFlow<String?>(null)
     private val privilegeStatus = MutableStateFlow(PrivilegeStatus())
@@ -351,6 +405,7 @@ class ChatViewModel(
     private val terminalLogs = MutableStateFlow<List<Pair<String, CommandExecResult>>>(emptyList())
     private val sshLogs = MutableStateFlow<List<Pair<String, CommandExecResult>>>(emptyList())
     private val discoveredLocalServices = MutableStateFlow<List<LocalPortService>>(emptyList())
+    private val market = MutableStateFlow<Pair<MarketRoute?, MarketCatalogState>>(null to MarketCatalogState())
 
     private val sessionsFlow = searchQuery.flatMapLatest { q ->
         repository.observeSessions(q)
@@ -408,7 +463,7 @@ class ChatViewModel(
         bannerMessage,
         systemStateFlow,
         discoveredLocalServices,
-        pluginEngine.catalogState,
+        market,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val sessions = values[0] as List<ChatSession>
@@ -420,7 +475,9 @@ class ChatViewModel(
         val sys = values[6] as SystemBundle
         @Suppress("UNCHECKED_CAST")
         val locals = values[7] as List<LocalPortService>
-        val catalog = values[8] as MarketCatalogState
+        @Suppress("UNCHECKED_CAST")
+        val (catalogRoute, published) = values[8] as Pair<MarketRoute?, MarketCatalogState>
+        val catalog = if (catalogRoute == settings.marketRoute()) published else MarketCatalogState()
 
         kernel.updateActivePluginCount(settings.enabledPlugins.size)
         val visibleTabs = SilkPluginCatalog.visibleTabs(settings.enabledPlugins)
@@ -476,6 +533,8 @@ class ChatViewModel(
             block()
         } catch (ce: CancellationException) {
             throw ce
+        } catch (problem: SettingsProblem) {
+            bannerMessage.value = problem.guidance
         } catch (_: Exception) {
             bannerMessage.value = failure
         }
@@ -683,7 +742,7 @@ class ChatViewModel(
     fun selectQuickModel(modelId: String) {
         val clean = modelId.trim()
         if (clean.isEmpty()) return
-        updateSettings { prev ->
+        enqueueSettings(channelSelection = true) { prev ->
             val nextModels = ModelCatalogHelper.cleanModelList(prev.provider.models + clean)
             val nextProvider = prev.provider.copy(model = clean, models = nextModels)
             val nextChannels = if (prev.activeChannelId.isNotBlank()) {
@@ -700,7 +759,7 @@ class ChatViewModel(
     fun selectModelFromGroup(channelId: String, config: ProviderConfig, modelId: String) {
         val clean = modelId.trim()
         if (clean.isEmpty()) return
-        updateSettings { prev ->
+        enqueueSettings(channelSelection = true) { prev ->
             val target = if (channelId.isBlank()) config else {
                 val channel = checkNotNull(prev.savedChannels.firstOrNull { it.id == channelId })
                 ModelCatalogHelper.effectiveChannelConfig(prev, channel)
@@ -802,72 +861,60 @@ class ChatViewModel(
     }
 
     suspend fun loadMarketCatalog(forceRefresh: Boolean = false): MarketCatalogState {
-        val s = uiState.value.settings
-        return pluginEngine.loadCatalog(
-            region = s.marketRegion,
-            extraSources = s.marketSources,
-            forceRefresh = forceRefresh,
-        )
+        val route = try {
+            settingsAccess.latestSettings(market = true, execution = false).marketRoute()
+        } catch (problem: SettingsProblem) {
+            bannerMessage.value = problem.guidance
+            return MarketCatalogState(errorMessage = problem.guidance)
+        }
+        val prior = market.value.takeIf { it.first == route }?.second ?: MarketCatalogState()
+        val loading = route to prior.copy(isLoading = true, errorMessage = null)
+        market.value = loading
+        val loaded = try {
+            val result = pluginEngine.loadCatalog(route.region, route.sources, forceRefresh)
+            if (route != settingsAccess.latestSettings(market = true, execution = false).marketRoute()) {
+                return MarketCatalogState(errorMessage = "市场来源已变更，请刷新目录")
+            }
+            result
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (problem: SettingsProblem) {
+            prior.copy(isLoading = false, errorMessage = problem.guidance)
+        } catch (_: Exception) {
+            prior.copy(isLoading = false, errorMessage = "目录加载失败，请检查网络并刷新")
+        } finally {
+            market.compareAndSet(loading, route to prior.copy(isLoading = false))
+        }
+        if (market.value.first == route) market.value = route to loaded
+        return loaded
+    }
+
+    private fun requireCurrentEntry(entry: CommunityPluginEntry, settings: AppSettings) {
+        val (route, catalog) = market.value
+        if (settings.marketRoute() != route || catalog.isLoading || entry !in catalog.plugins) {
+            throw SettingsProblem("目录已更新，请刷新并重新选择插件")
+        }
     }
 
     suspend fun installCommunityPlugin(
         entry: CommunityPluginEntry,
         onProgress: (String) -> Unit = {},
-    ): PluginInstallResult {
-        val s = uiState.value.settings
-        val result = pluginEngine.installCommunityPlugin(entry, s.marketRegion, onProgress)
-        if (result.success && result.spec != null) {
-            val spec = result.spec
-            val theme = result.compiledTheme
-            settingsStore.updateSettings { prev ->
-                val nextCustoms = prev.customPlugins.filterNot { it.id == spec.id } + spec
-                val nextThemes = if (theme != null) {
-                    prev.customThemes.filterNot { it.id == theme.id } + theme
-                } else {
-                    prev.customThemes
-                }
-                prev.copy(
-                    customPlugins = nextCustoms,
-                    enabledPlugins = prev.enabledPlugins + spec.id,
-                    customThemes = nextThemes,
-                    activeThemeId = theme?.id ?: prev.activeThemeId,
-                )
-            }
-        }
-        return result
+    ): PluginInstallResult = settingsAccess.installPlugin { settings ->
+        requireCurrentEntry(entry, settings)
+        pluginEngine.installCommunityPlugin(entry, settings.marketRegion, onProgress)
     }
 
     suspend fun installPluginFromDirectInput(
         rawInput: String,
         onProgress: (String) -> Unit = {},
-    ): PluginInstallResult {
-        val s = uiState.value.settings
-        val result = pluginEngine.installFromDirectInput(rawInput, s.marketRegion, onProgress)
-        if (result.success && result.spec != null) {
-            val spec = result.spec
-            val theme = result.compiledTheme
-            settingsStore.updateSettings { prev ->
-                val nextCustoms = prev.customPlugins.filterNot { it.id == spec.id } + spec
-                val nextThemes = if (theme != null) {
-                    prev.customThemes.filterNot { it.id == theme.id } + theme
-                } else {
-                    prev.customThemes
-                }
-                prev.copy(
-                    customPlugins = nextCustoms,
-                    enabledPlugins = prev.enabledPlugins + spec.id,
-                    customThemes = nextThemes,
-                    activeThemeId = theme?.id ?: prev.activeThemeId,
-                )
-            }
-        }
-        return result
+    ): PluginInstallResult = settingsAccess.installPlugin { settings ->
+        pluginEngine.installFromDirectInput(rawInput, settings.marketRegion, onProgress)
     }
 
     fun uninstallCustomPlugin(pluginId: String) {
         launchChecked("插件卸载未完成，请检查本地存储") {
             var removed: dev.silkagent.app.core.model.CustomPluginSpec? = null
-            saveSettings { prev ->
+            settingsAccess.saveSettings { prev ->
                 removed = prev.customPlugins.firstOrNull { it.id == pluginId }
                 val removedThemeId = removed?.themeId.orEmpty()
                 prev.copy(
@@ -883,24 +930,33 @@ class ChatViewModel(
         }
     }
 
-    suspend fun bridgeInstallToLocalDsh(entry: CommunityPluginEntry): String {
-        return pluginEngine.bridgeInstallToLocalDsh(entry, uiState.value.settings)
+    suspend fun bridgeInstallToLocalDsh(entry: CommunityPluginEntry): String = try {
+        val settings = settingsAccess.latestSettings(market = true)
+        requireCurrentEntry(entry, settings)
+        pluginEngine.bridgeInstallToLocalDsh(entry, settings)
+    } catch (problem: SettingsProblem) {
+        problem.guidance
     }
 
-    suspend fun aiSearchMarket(query: String): Result<List<AiPluginRecommendation>> {
-        val s = uiState.value.settings
-        if (pluginEngine.catalogState.value.plugins.isEmpty()) {
-            loadMarketCatalog(forceRefresh = false)
-        }
-        return pluginEngine.aiSearchPlugins(query, s.provider, transport)
+    private suspend fun marketAI(
+        request: suspend (AppSettings) -> Result<List<AiPluginRecommendation>>,
+    ): Result<List<AiPluginRecommendation>> = try {
+        val catalog = loadMarketCatalog()
+        val settings = settingsAccess.latestSettings(market = true)
+        if (catalog.plugins.isEmpty() || market.value.first != settings.marketRoute() ||
+            pluginEngine.catalogState.value !== catalog) {
+            Result.failure(SettingsProblem(catalog.errorMessage ?: "请刷新插件目录后重试"))
+        } else request(settings)
+    } catch (problem: SettingsProblem) {
+        Result.failure(problem)
     }
 
-    suspend fun aiRecommendMarket(excludeIds: Set<String> = emptySet()): Result<List<AiPluginRecommendation>> {
-        val s = uiState.value.settings
-        if (pluginEngine.catalogState.value.plugins.isEmpty()) {
-            loadMarketCatalog(forceRefresh = false)
-        }
-        return pluginEngine.aiRecommendPlugins(s, transport, excludeIds)
+    suspend fun aiSearchMarket(query: String) = marketAI { settings ->
+        pluginEngine.aiSearchPlugins(query, settings.provider, transport)
+    }
+
+    suspend fun aiRecommendMarket(excludeIds: Set<String> = emptySet()) = marketAI { settings ->
+        pluginEngine.aiRecommendPlugins(settings, transport, excludeIds)
     }
 
     fun exportMarketBackup(): String = pluginEngine.exportBackupJson(uiState.value.settings)
@@ -908,35 +964,43 @@ class ChatViewModel(
     suspend fun importMarketBackup(rawJson: String): Result<String> {
         val parsed = pluginEngine.parseBackupJson(rawJson)
         val payload = parsed.getOrElse { return Result.failure(it) }
-        settingsStore.updateSettings { prev ->
-            val mergedPlugins = LinkedHashMap<String, dev.silkagent.app.core.model.CustomPluginSpec>()
-            prev.customPlugins.forEach { mergedPlugins[it.id] = it }
-            payload.customPlugins.forEach { mergedPlugins[it.id] = it }
+        try {
+            settingsAccess.saveSettings { prev ->
+                val mergedPlugins = LinkedHashMap<String, dev.silkagent.app.core.model.CustomPluginSpec>()
+                prev.customPlugins.forEach { mergedPlugins[it.id] = it }
+                payload.customPlugins.forEach { mergedPlugins[it.id] = it }
 
-            val mergedThemes = LinkedHashMap<String, dev.silkagent.app.core.model.CustomThemePack>()
-            prev.customThemes.forEach { mergedThemes[it.id] = it }
-            payload.customThemes.forEach { mergedThemes[it.id] = it }
+                val mergedThemes = LinkedHashMap<String, dev.silkagent.app.core.model.CustomThemePack>()
+                prev.customThemes.forEach { mergedThemes[it.id] = it }
+                payload.customThemes.forEach { mergedThemes[it.id] = it }
 
-            val mergedSources = LinkedHashMap<String, dev.silkagent.app.core.model.MarketIndexSource>()
-            prev.marketSources.forEach { mergedSources[it.id] = it }
-            payload.marketSources.forEach { mergedSources[it.id] = it }
+                val mergedSources = LinkedHashMap<String, dev.silkagent.app.core.model.MarketIndexSource>()
+                prev.marketSources.forEach { mergedSources[it.id] = it }
+                payload.marketSources.forEach { mergedSources[it.id] = it }
 
-            prev.copy(
-                activeThemeId = payload.activeThemeId.ifBlank { prev.activeThemeId },
-                enabledPlugins = prev.enabledPlugins + payload.enabledPlugins,
-                customPlugins = mergedPlugins.values.toList(),
-                customThemes = mergedThemes.values.toList(),
-                favoritePluginIds = prev.favoritePluginIds + payload.favoritePluginIds,
-                pluginNotes = prev.pluginNotes + payload.pluginNotes,
-                pluginGroups = prev.pluginGroups + payload.pluginGroups,
-                marketSources = mergedSources.values.toList(),
-            )
+                prev.copy(
+                    activeThemeId = payload.activeThemeId.ifBlank { prev.activeThemeId },
+                    enabledPlugins = prev.enabledPlugins + payload.enabledPlugins,
+                    customPlugins = mergedPlugins.values.toList(),
+                    customThemes = mergedThemes.values.toList(),
+                    favoritePluginIds = prev.favoritePluginIds + payload.favoritePluginIds,
+                    pluginNotes = prev.pluginNotes + payload.pluginNotes,
+                    pluginGroups = prev.pluginGroups + payload.pluginGroups,
+                    marketSources = mergedSources.values.toList(),
+                )
+            }
+        } catch (problem: SettingsProblem) {
+            return Result.failure(problem)
         }
         return Result.success("已合并恢复 ${payload.enabledPlugins.size} 个启用项、${payload.customPlugins.size} 个扩展与 ${payload.favoritePluginIds.size} 个收藏")
     }
 
     suspend fun runMarketDiagnostics(): MarketDiagnosticsReport {
-        return pluginEngine.runDiagnostics(uiState.value.settings)
+        return try {
+            pluginEngine.runDiagnostics(settingsAccess.latestSettings(market = true))
+        } catch (problem: SettingsProblem) {
+            MarketDiagnosticsReport(problem.guidance, 0, "未运行", 0, 0, 0, 0L, null, null, emptyList(), problem.guidance)
+        }
     }
 
     fun stopGeneration() {
@@ -1004,6 +1068,8 @@ class ChatViewModel(
                 else streamReply(slot, turn, settings)
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (problem: SettingsProblem) {
+                bannerMessage.value = problem.guidance
             } catch (_: Exception) {
                 bannerMessage.value = "操作未完成，请检查本地存储和设置；不会自动重发"
             } finally {
@@ -1133,11 +1199,9 @@ class ChatViewModel(
 
     private suspend fun storeMemory(title: String, body: String) {
         val note = MemoryNote(id = "mem_" + UUID.randomUUID(), title = title, content = body, createdAt = System.currentTimeMillis())
-        settingsLock.withLock {
-            settingsStore.updateSettings { prev ->
-                check(PluginIds.MEMORY_VAULT in prev.enabledPlugins)
-                prev.copy(memories = listOf(note) + prev.memories)
-            }
+        settingsAccess.saveSettings { prev ->
+            if (PluginIds.MEMORY_VAULT !in prev.enabledPlugins) throw SettingsProblem("记忆插件已停用，未写入")
+            prev.copy(memories = listOf(note) + prev.memories)
         }
     }
 

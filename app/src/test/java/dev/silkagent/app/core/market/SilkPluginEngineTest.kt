@@ -332,6 +332,132 @@ class SilkPluginEngineTest {
         }
     }
 
+    private val skillEntry = CommunityPluginEntry(
+        "fixture", "demo", "fixture", "https://github.com/fixture/repo/tree/main/skills/demo",
+        categories = listOf("skill"),
+    )
+
+    private fun archive(vararg files: Pair<String, String>): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        ZipOutputStream(bytes).use { zip ->
+            for ((path, text) in files) {
+                zip.putNextEntry(ZipEntry("repo-main/$path"))
+                zip.write(text.toByteArray())
+                zip.closeEntry()
+            }
+        }
+        return bytes.toByteArray()
+    }
+
+    private fun pluginClient(zip: ByteArray? = null, raw: Map<String, String> = emptyMap()) =
+        OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val payload = if (request.url.host == "codeload.github.com") zip else {
+                raw[request.url.pathSegments.last()]?.toByteArray()
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(if (payload == null) 404 else 200).message("fixture")
+                .body((payload ?: ByteArray(0)).toResponseBody()).build()
+        }.build()
+
+    @Test
+    fun readmeOnlyFallbackCannotReplaceInstalledSkillAtRootOrSubPath() = runBlocking {
+        val dir = Files.createTempDirectory("silk_readme_update").toFile()
+        try {
+            val installed = File(dir, "silk-plugins/fixture").apply { mkdirs() }
+            val skill = File(installed, "SKILL.md").apply { writeText("original") }
+            val engine = SilkPluginEngine(dir, pluginClient(raw = mapOf("README.md" to "only documentation")))
+            for (entry in listOf(skillEntry, skillEntry.copy(url = "https://github.com/fixture/repo"))) {
+                val result = engine.installCommunityPlugin(entry, region = "global")
+                assertFalse(result.success)
+                assertEquals(null, result.spec)
+                assertEquals("original", skill.readText())
+                assertFalse(File(installed, "README.md").exists())
+                assertEquals(listOf("fixture"), installed.parentFile!!.list().orEmpty().toList())
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun subPathArchiveUpdatesSkillAndResourcesDespiteReadmeOnlyRawResponses() = runBlocking {
+        val dir = Files.createTempDirectory("silk_scoped_update").toFile()
+        try {
+            val installed = File(dir, "silk-plugins/fixture").apply { mkdirs() }
+            File(installed, "SKILL.md").writeText("original")
+            val resource = File(installed, "assets/guide.txt").apply { parentFile!!.mkdirs(); writeText("old") }
+            val zip = archive(
+                "skills/other/SKILL.md" to "unrelated",
+                "skills/demo/SKILL.md" to "updated",
+                "skills/demo/assets/guide.txt" to "new",
+            )
+            val engine = SilkPluginEngine(dir, pluginClient(zip, mapOf("README.md" to "only documentation")))
+            val result = engine.installCommunityPlugin(skillEntry, region = "global")
+            assertTrue(result.success)
+            assertEquals("updated", result.spec?.skillContent)
+            assertEquals(installed.canonicalPath, result.spec?.localPath)
+            assertEquals("updated", File(installed, "SKILL.md").readText())
+            assertEquals("new", resource.readText())
+            assertEquals(listOf("fixture"), installed.parentFile!!.list().orEmpty().toList())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun missingAssetsRejectBothLooseFilesAndIncompleteArchive() = runBlocking {
+        val dir = Files.createTempDirectory("silk_missing_resource").toFile()
+        try {
+            val installed = File(dir, "silk-plugins/fixture").apply { mkdirs() }
+            val skill = File(installed, "SKILL.md").apply { writeText("original") }
+            val resource = File(installed, "assets/guide.txt").apply { parentFile!!.mkdirs(); writeText("old") }
+            val zip = archive("skills/demo/SKILL.md" to "partial")
+            for (client in listOf(pluginClient(zip), pluginClient(raw = mapOf("SKILL.md" to "partial")))) {
+                val result = SilkPluginEngine(dir, client).installCommunityPlugin(skillEntry, region = "global")
+                assertFalse(result.success)
+                assertEquals("original", skill.readText())
+                assertEquals("old", resource.readText())
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun metadataAndReadmeCannotReplaceManifestPromptEvenWhenAllPathsArePresent() = runBlocking {
+        val dir = Files.createTempDirectory("silk_prompt_update").toFile()
+        try {
+            val installed = File(dir, "silk-plugins/fixture").apply { mkdirs() }
+            val original = """{"name":"demo","skillPrompt":"original"}"""
+            val manifest = File(installed, "silk-plugin.json").apply { writeText(original) }
+            val raw = mapOf("silk-plugin.json" to """{"name":"demo"}""", "README.md" to "replacement text")
+            val result = SilkPluginEngine(dir, pluginClient(raw = raw)).installCommunityPlugin(skillEntry, "global")
+            assertFalse(result.success)
+            assertEquals(null, result.spec)
+            assertEquals(original, manifest.readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun singleFileSkillCanInstallAndUpdateButTruncationPreservesLastVersion() = runBlocking {
+        val dir = Files.createTempDirectory("silk_single_skill").toFile()
+        try {
+            suspend fun install(client: OkHttpClient) =
+                SilkPluginEngine(dir, client).installCommunityPlugin(skillEntry, region = "global")
+            assertTrue(install(pluginClient(raw = mapOf("SKILL.md" to "first"))).success)
+            assertEquals("second", install(pluginClient(raw = mapOf("SKILL.md" to "second"))).spec?.skillContent)
+            val zip = archive("skills/demo/SKILL.md" to "truncated")
+            assertFalse(install(pluginClient(zip.copyOf(zip.size - 22))).success)
+            assertFalse(install(pluginClient(raw = mapOf("SKILL.md" to "x".repeat(512_001)))).success)
+            assertEquals("second", File(dir, "silk-plugins/fixture/SKILL.md").readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test
     fun extractZip_blocksPathTraversalAndExtractsFiles() {
         val tempDir = Files.createTempDirectory("silk_zip_test").toFile()

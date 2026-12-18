@@ -676,6 +676,15 @@ class SilkPluginEngine private constructor(
             destination = destination,
         )
 
+        // Synthesized specs always have fallback text, even for an empty download.
+        if (destination.exists()) {
+            val complete = downloadedFiles > 0 && canReplacePlugin(
+                destination, targetDir, fromArchive = archiveFiles > 0, validTheme = synthesized.compiledTheme != null,
+            )
+            if (!complete) {
+                return PluginInstallResult(false, message = "下载不完整，已保留原有插件和技能", detailLines = logs)
+            }
+        }
         logs += synthesized.detailLines
         if (downloadedFiles == 0 && synthesized.spec != null) {
             logs += "已按元数据模式挂载 Skill 描述（离线或仓库私有）"
@@ -1096,7 +1105,7 @@ class SilkPluginEngine private constructor(
             .get()
             .build()
         httpClient.newCall(req).awaitMappedResponse { resp ->
-            if (!resp.isSuccessful) error("tarball HTTP ${resp.code}")
+            if (resp.code != 200) error("tarball HTTP ${resp.code}")
             val stream = resp.body?.byteStream() ?: error("空流")
             extractTarGz(stream, targetDir)
         }
@@ -1125,16 +1134,24 @@ class SilkPluginEngine private constructor(
                         .get()
                         .build()
                     httpClient.newCall(req).awaitMappedResponse { resp ->
-                        if (!resp.isSuccessful) return@awaitMappedResponse 0
-                        val len = resp.body?.contentLength() ?: -1L
-                        if (len > 15L * 1024L * 1024L) return@awaitMappedResponse 0 // avoid huge monorepos
-                        val ctype = resp.header("Content-Type").orEmpty()
-                        if (ctype.contains("text/html", ignoreCase = true)) return@awaitMappedResponse 0
-                        val stream = resp.body?.byteStream() ?: return@awaitMappedResponse 0
-                        extractZip(stream, targetDir, subPath)
+                        if (resp.code != 200) return@awaitMappedResponse 0
+                        val body = resp.body ?: return@awaitMappedResponse 0
+                        val limit = 15L * 1024 * 1024
+                        if (body.contentLength() > limit) return@awaitMappedResponse 0
+                        if (resp.header("Content-Type").orEmpty().contains("text/html", true)) return@awaitMappedResponse 0
+                        // ZipInputStream alone can report success on EOF between local entries.
+                        val archive = File.createTempFile("silk_plugin_", ".zip", cacheDirectory())
+                        try {
+                            archive.outputStream().use { body.byteStream().copyToLimited(it, limit) }
+                            ZipFile(archive).use { require(it.size() > 0) }
+                            archive.inputStream().use { extractZip(it, targetDir, subPath) }
+                        } finally {
+                            archive.delete()
+                        }
                     }
                 }.getOrDefault(0)
                 if (extracted > 0) return extracted
+                clearFailedExtraction(targetDir)
             }
         }
         return 0
@@ -1178,10 +1195,12 @@ class SilkPluginEngine private constructor(
                     .get()
                     .build()
                 httpClient.newCall(req).awaitMappedResponse { resp ->
-                    if (!resp.isSuccessful) return@awaitMappedResponse null
+                    if (resp.code != 200) return@awaitMappedResponse null
                     val ctype = resp.header("Content-Type").orEmpty()
                     if (ctype.contains("text/html", ignoreCase = true) && !url.endsWith(".html")) return@awaitMappedResponse null
-                    resp.body?.charStream()?.use { it.readPrefix(512_000) }
+                    resp.body?.charStream()?.use { reader ->
+                        reader.readPrefix(512_001).takeIf { it.length <= 512_000 }
+                    }
                 }
             }.getOrNull()
             if (!text.isNullOrBlank()) return text
@@ -1913,9 +1932,13 @@ class SilkPluginEngine private constructor(
             var extracted = 0
             GZIPInputStream(BufferedInputStream(rawStream)).use { gis ->
                 val header = ByteArray(512)
-                while (extracted < maxFiles) {
-                    val read = readExact(gis, header, 512)
-                    if (read < 512 || header.all { it == 0.toByte() }) break
+                while (true) {
+                    require(readExact(gis, header, 512) == 512) { "tar 目录未完整下载" }
+                    if (header.all { it == 0.toByte() }) {
+                        // Read through the gzip trailer so truncated transfers and CRC errors fail.
+                        while (gis.read(header) != -1) Unit
+                        break
+                    }
                     val rawName = readTarString(header, 0, 100)
                     val prefix = readTarString(header, 345, 155)
                     val fullName = if (prefix.isNotBlank()) "$prefix/$rawName" else rawName
@@ -1924,7 +1947,8 @@ class SilkPluginEngine private constructor(
 
                     val stripped = fullName.removePrefix("./").removePrefix("package/").trimStart('/')
                     val isRegularFile = typeFlag == '0' || typeFlag == '\u0000'
-                    if (isRegularFile && stripped.isNotBlank() && size in 0..(4L * 1024L * 1024L)) {
+                    if (isRegularFile && stripped.isNotBlank()) {
+                        require(extracted < maxFiles && size in 0L..(4L * 1024 * 1024)) { "tar 解压超限" }
                         val outFile = File(targetDir, stripped)
                         if (outFile.canonicalPath.startsWith(canonRoot + File.separator)) {
                             outFile.parentFile?.mkdirs()
@@ -1953,7 +1977,7 @@ class SilkPluginEngine private constructor(
             val cleanSub = subPath.trim('/')
             var extracted = 0
             ZipInputStream(BufferedInputStream(rawStream)).use { zis ->
-                while (extracted < maxFiles) {
+                while (true) {
                     val entry = zis.nextEntry ?: break
                     if (!entry.isDirectory) {
                         // Strip top-level `<repo>-<branch>/` folder
@@ -1970,6 +1994,7 @@ class SilkPluginEngine private constructor(
                         if (relative.isNotBlank() && !relative.contains("node_modules/")) {
                             val outFile = File(targetDir, relative)
                             if (outFile.canonicalPath.startsWith(canonRoot + File.separator)) {
+                                require(extracted < maxFiles) { "ZIP 文件数量超限" }
                                 outFile.parentFile?.mkdirs()
                                 FileOutputStream(outFile).use { fos ->
                                     zis.copyToLimited(fos, 16L * 1024 * 1024)
