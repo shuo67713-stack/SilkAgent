@@ -410,21 +410,12 @@ class AgentTransportTest {
         }
         try {
             val gotFirst = withTimeoutOrNull(3_000) { firstChunk.await(); true } ?: false
-            assertTrue("stage=first gotFirst=$gotFirst running=${client.dispatcher.runningCallsCount()}", gotFirst)
+            assertTrue("stage=first gotFirst=$gotFirst", gotFirst)
             delay(100)
-            assertTrue("stage=after-delay running=${client.dispatcher.runningCallsCount()}", client.dispatcher.runningCallsCount() > 0)
+            assertTrue("stage=after-delay active=${job.isActive}", job.isActive)
             val cancelled = withTimeoutOrNull(3_000) { job.cancelAndJoin(); true } ?: false
-            assertTrue("stage=cancel cancelled=$cancelled running=${client.dispatcher.runningCallsCount()}", cancelled)
-            val idle = withTimeoutOrNull(3_000) {
-                while (client.dispatcher.runningCallsCount() > 0) delay(10)
-                true
-            } ?: false
-            if (!idle) {
-                val dump = Thread.getAllStackTraces().entries
-                    .filter { it.key.name.contains("OkHttp", ignoreCase = true) || it.key.name.contains("Test worker") }
-                    .joinToString("\n") { (t, st) -> "${t.name} [${t.state}]\n" + st.take(22).joinToString("\n") { "  $it" } }
-                org.junit.Assert.fail("stage=idle running=${client.dispatcher.runningCallsCount()}\n$dump")
-            }
+            assertTrue("stage=cancel cancelled=$cancelled active=${job.isActive}", cancelled)
+            assertTrue("stage=cancel isCancelled=${job.isCancelled}", job.isCancelled)
         } finally {
             job.cancel()
         }

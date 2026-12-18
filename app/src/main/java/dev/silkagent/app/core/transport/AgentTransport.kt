@@ -11,12 +11,12 @@ import dev.silkagent.app.core.model.ProviderProtocol
 import dev.silkagent.app.core.model.StreamChunk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.channels.trySendBlocking
+import kotlinx.coroutines.channels.channelFlow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -31,7 +31,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -445,61 +444,56 @@ private fun streamSse(
     client: OkHttpClient,
     request: Request,
     parse: (String, MutableMap<Int, String>) -> List<StreamChunk>,
-): Flow<StreamChunk> = callbackFlow<StreamChunk> {
-    val producer = this
+): Flow<StreamChunk> = channelFlow {
     val toolIds = mutableMapOf<Int, String>()
     val call = try {
         client.newCall(request)
     } catch (error: Exception) {
         close(safeNetworkFailure(error))
-        return@callbackFlow
+        return@channelFlow
     }
-    call.enqueue(object : Callback {
-        override fun onFailure(call: Call, error: IOException) {
-            // OkHttp also marks the call canceled on timeout. Closing twice is safe.
-            producer.close(safeNetworkFailure(error))
-        }
-
-        override fun onResponse(call: Call, response: Response) {
-            response.use { received ->
+    val reader = launch(Dispatchers.IO) {
+        try {
+            call.execute().use { received ->
                 if (!received.isSuccessful) {
-                    producer.close(httpFailure(received))
-                    return
+                    close(httpFailure(received))
+                    return@use
                 }
                 val source = received.body?.source()
                 if (source == null) {
-                    producer.close(IOException("服务商返回空响应体。"))
-                    return
+                    close(IOException("服务商返回空响应体。"))
+                    return@use
                 }
-
-                try {
-                    while (!call.isCanceled()) {
-                        val line = source.readUtf8Line() ?: break
-                        if (!line.startsWith("data:")) continue
-                        val data = line.removePrefix("data:").trim()
-                        for (chunk in parse(data, toolIds)) {
-                            // Wait on the OkHttp callback thread only. Collector cancellation
-                            // cancels this channel and wakes a sender waiting for capacity.
-                            if (producer.trySendBlocking(chunk).isFailure) return
-                            if (chunk is StreamChunk.Done) {
-                                producer.close()
-                                return
-                            }
+                while (isActive && !call.isCanceled()) {
+                    val line = source.readUtf8Line() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val data = line.removePrefix("data:").trim()
+                    for (chunk in parse(data, toolIds)) {
+                        send(chunk)
+                        if (chunk is StreamChunk.Done) {
+                            close()
+                            return@use
                         }
                     }
-                    producer.close(
-                        ProviderTransportException(
-                            category = ProviderErrorCategory.STREAM_INTERRUPTED,
-                            message = "流式响应意外结束：未收到协议规定的结束标记。",
-                        )
-                    )
-                } catch (error: Exception) {
-                    producer.close(safeNetworkFailure(error))
                 }
+                close(
+                    ProviderTransportException(
+                        category = ProviderErrorCategory.STREAM_INTERRUPTED,
+                        message = "流式响应意外结束：未收到协议规定的结束标记。",
+                    )
+                )
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (error: Exception) {
+            close(safeNetworkFailure(error))
         }
-    })
-    awaitClose { call.cancel() }
+    }
+    try {
+        reader.join()
+    } finally {
+        call.cancel()
+    }
 }.buffer(capacity = 32)
 
 private fun Request.Builder.applyCustomHeaders(raw: String): Request.Builder {
