@@ -2,7 +2,7 @@ name: Android CI & APK Build
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, optimize/all-20251218 ]
     tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
