@@ -399,10 +399,8 @@ class AgentTransportTest {
     @Test
     fun cancellingBackpressuredCollectorReleasesCallbackThread() = runBlocking {
         val firstChunk = CompletableDeferred<Unit>()
-        val idle = CompletableDeferred<Unit>()
         val body = burstBody(512)
         val client = OkHttpClient.Builder().addInterceptor { response(it.request(), body = body) }.build()
-        client.dispatcher.idleCallback = Runnable { idle.complete(Unit) }
         withTimeout(10_000) {
             val job = launch {
                 TransportRegistry(client).streamChat(config(), emptyList()).buffer(0).collect {
@@ -412,9 +410,9 @@ class AgentTransportTest {
             }
             firstChunk.await()
             delay(100)
-            assertFalse(idle.isCompleted)
+            assertTrue(client.dispatcher.runningCallsCount() > 0)
             job.cancelAndJoin()
-            idle.await()
+            while (client.dispatcher.runningCallsCount() > 0) delay(10)
         }
     }
 

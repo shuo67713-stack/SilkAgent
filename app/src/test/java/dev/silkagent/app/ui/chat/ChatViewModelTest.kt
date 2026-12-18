@@ -1,6 +1,15 @@
 package dev.silkagent.app.ui.chat
 
 import dev.silkagent.app.core.database.ChatDraft
+import dev.silkagent.app.core.market.PluginInstallResult
+import dev.silkagent.app.core.model.AppSettings
+import dev.silkagent.app.core.model.CustomPluginSpec
+import dev.silkagent.app.core.model.MarketIndexSource
+import dev.silkagent.app.core.model.PluginIds
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import dev.silkagent.app.core.model.AttachmentKind
 import dev.silkagent.app.core.model.ChatAttachment
 import dev.silkagent.app.core.model.ChatMessage
@@ -21,6 +30,121 @@ import org.junit.Test
 class ChatViewModelTest {
     private val user = ChatMessage("user", "a", MessageRole.USER, "hello", createdAt = 1)
     private val image = ChatAttachment("img", "image.jpg", "image/jpeg", AttachmentKind.IMAGE, "aGVsbG8=")
+
+    private class SettingsFixture(initial: AppSettings = AppSettings()) {
+        var stored = initial
+        var failure: Exception? = null
+        var writes = 0
+        val access = SettingsAccess(
+            read = { stored },
+            write = { change ->
+                val next = change(stored)
+                failure?.let { throw it }
+                stored = next
+                writes++
+            },
+        )
+    }
+
+    @Test fun cancelledAndNoncriticalWritesDoNotBlockTheNextSend() = runTest {
+        val fixture = SettingsFixture()
+        fixture.failure = CancellationException("cancelled")
+        val cancelled = runCatching { fixture.access.saveSettings { it.copy(activeThemeId = "other") } }
+        assertTrue(cancelled.exceptionOrNull() is CancellationException)
+        fixture.failure = IOException("simulated disk failure")
+        val failed = runCatching { fixture.access.saveSettings { it.copy(pluginNotes = mapOf("a" to "demo")) } }
+        assertTrue(failed.exceptionOrNull() is SettingsProblem)
+        assertEquals(fixture.stored, fixture.access.latestSettings())
+        assertEquals(0, fixture.writes)
+    }
+
+    @Test fun failedChannelSwitchBlocksOldRouteUntilExplicitRetry() = runTest {
+        val fixture = SettingsFixture(AppSettings(activeChannelId = "old"))
+        val select: (AppSettings) -> AppSettings = { it.copy(activeChannelId = "new") }
+        fixture.failure = IOException("simulated disk failure")
+        runCatching { fixture.access.saveSettings(transform = select) }
+        fixture.failure = null
+        fixture.access.saveSettings { it.copy(activeThemeId = "unrelated") }
+        val blocked = runCatching { fixture.access.latestSettings() }
+        assertTrue(blocked.exceptionOrNull()?.message.orEmpty().contains("模型渠道"))
+        assertEquals("old", fixture.stored.activeChannelId)
+        fixture.access.saveSettings(transform = select)
+        assertEquals("new", fixture.access.latestSettings().activeChannelId)
+    }
+
+    @Test fun failedRevocationCannotBeClearedByAnotherPluginChange() = runTest {
+        val fixture = SettingsFixture(AppSettings(enabledPlugins = setOf(PluginIds.KANBAN, PluginIds.WEB_FETCH)))
+        val revoke: (AppSettings) -> AppSettings = { it.copy(enabledPlugins = it.enabledPlugins - PluginIds.WEB_FETCH) }
+        fixture.failure = IOException("disk full")
+        runCatching { fixture.access.saveSettings(transform = revoke) }
+        fixture.failure = null
+        fixture.access.saveSettings { it.copy(enabledPlugins = it.enabledPlugins - PluginIds.KANBAN) }
+        assertTrue(runCatching { fixture.access.latestSettings() }.exceptionOrNull() is SettingsProblem)
+        fixture.access.saveSettings(transform = revoke)
+        assertTrue(fixture.access.latestSettings().enabledPlugins.isEmpty())
+    }
+
+    @Test fun marketWaitsForPendingSaveAndRejectsSourceChangesDuringDownload() = runTest {
+        val committed = CompletableDeferred<Unit>()
+        val downloading = CompletableDeferred<AppSettings>()
+        val finished = CompletableDeferred<Unit>()
+        var settings = AppSettings()
+        val access = SettingsAccess(read = { settings }, write = { change ->
+            val next = change(settings)
+            committed.await()
+            settings = next
+        })
+        val source = MarketIndexSource("test", "fixture", "https://example.invalid/catalog")
+        val write = launch(start = CoroutineStart.UNDISPATCHED) {
+            access.saveSettings { it.copy(marketRegion = "global", marketSources = listOf(source)) }
+        }
+        val install = async(start = CoroutineStart.UNDISPATCHED) {
+            access.installPlugin { current ->
+                downloading.complete(current)
+                finished.await()
+                PluginInstallResult(true, CustomPluginSpec("sample", "demo", "fixture"), message = "ok")
+            }
+        }
+        assertFalse(downloading.isCompleted)
+        committed.complete(Unit)
+        write.join()
+        assertEquals(MarketRoute("global", listOf(source)), downloading.await().marketRoute())
+        // This save must not wait for the download, and must invalidate its result.
+        access.saveSettings { it.copy(marketSources = emptyList()) }
+        finished.complete(Unit)
+        assertFalse(install.await().success)
+        assertTrue(settings.customPlugins.isEmpty())
+        assertTrue(settings.marketSources.isEmpty())
+    }
+
+    @Test fun disabledPluginUpdatePreservesNewerPreferencesAndDoesNotReactivateIt() = runTest {
+        val existing = CustomPluginSpec("fixture", "original", "demo")
+        val fixture = SettingsFixture(AppSettings(customPlugins = listOf(existing), enabledPlugins = emptySet()))
+        val updated = existing.copy(version = "2.0")
+        val result = fixture.access.installPlugin {
+            fixture.access.saveSettings { it.copy(activeThemeId = "other", pluginNotes = mapOf(existing.id to "new")) }
+            PluginInstallResult(true, updated, message = "ok")
+        }
+        assertTrue(result.success)
+        assertEquals(updated, fixture.stored.customPlugins.single())
+        assertFalse(existing.id in fixture.stored.enabledPlugins)
+        assertEquals("new", fixture.stored.pluginNotes[existing.id])
+        assertEquals("other", fixture.stored.activeThemeId)
+    }
+
+    @Test fun failedDownloadAndConcurrentUninstallCannotRestoreAPlugin() = runTest {
+        val plugin = CustomPluginSpec("fixture", "original", "demo")
+        val fixture = SettingsFixture(AppSettings(customPlugins = listOf(plugin), enabledPlugins = setOf(plugin.id)))
+        fixture.access.installPlugin { PluginInstallResult(false, message = "offline") }
+        assertEquals(0, fixture.writes)
+        val outcome = fixture.access.installPlugin {
+            fixture.access.saveSettings { it.copy(customPlugins = emptyList(), enabledPlugins = emptySet()) }
+            PluginInstallResult(true, plugin.copy(version = "2.0"), message = "ok")
+        }
+        assertFalse(outcome.success)
+        assertTrue(fixture.stored.customPlugins.isEmpty())
+        assertEquals(1, fixture.writes)
+    }
 
     @Test fun stopBetweenFramesIncludesUnpublishedTextReasoningAndCalls() {
         var clock = 0L

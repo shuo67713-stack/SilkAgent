@@ -88,10 +88,18 @@ internal fun AppSettings.marketRoute() = MarketRoute(marketRegion, marketSources
 // Keep only the affected setting names, never a failed transform or an old credential.
 // A successful theme edit must not acknowledge a failed channel switch or revocation.
 private fun protectedChanges(before: AppSettings, after: AppSettings): Set<String> = buildSet {
-    if (before.activeChannelId != after.activeChannelId || before.provider != after.provider) add("模型渠道")
+    val previous = before.provider
+    val next = after.provider
+    if (before.activeChannelId != after.activeChannelId || previous.protocol != next.protocol ||
+        previous.baseUrl != next.baseUrl || previous.customPath != next.customPath ||
+        previous.customHeaders != next.customHeaders || previous.apiKey != next.apiKey || previous.model != next.model) {
+        add("模型渠道")
+    }
+    if (previous.systemPrompt != next.systemPrompt) add("系统提示词")
     if (before.permissionMode != after.permissionMode) add("审批模式")
     if (before.privilegeMode != after.privilegeMode) add("权限通道")
-    if (before.marketRoute() != after.marketRoute()) add("市场来源")
+    if (before.marketRegion != after.marketRegion) add("市场线路")
+    if (before.marketSources != after.marketSources) add("市场来源")
     if (before.sshHosts != after.sshHosts) add("远程主机")
     for (id in before.enabledPlugins - after.enabledPlugins) add("插件/$id")
     if (before.customPlugins != after.customPlugins) {
@@ -112,7 +120,7 @@ internal class SettingsAccess(
     private fun checkSaved(market: Boolean, execution: Boolean) {
         val affected = failed.firstOrNull {
             when (it) {
-                "市场来源" -> market
+                "市场来源", "市场线路" -> market
                 "远程主机" -> execution
                 else -> execution || (market && it.startsWith("插件/"))
             }
@@ -148,6 +156,9 @@ internal class SettingsAccess(
             failed.removeAll(changes)
             Unit
         } catch (ce: CancellationException) {
+            // Propagate cancellation, but do not silently fall back to a channel
+            // or permission the user already tried to replace.
+            if (!installing) failed.addAll(changes)
             throw ce
         } catch (problem: SettingsProblem) {
             // Optimistic validation rejected stale input before a write was attempted.
@@ -1283,8 +1294,12 @@ class ChatViewModel(
     private suspend fun executeFindPluginInChat(slot: Slot, sid: String, query: String, settings: AppSettings) {
         val start = System.currentTimeMillis()
         val catalog = loadMarketCatalog(forceRefresh = false)
-        val isLocal = settings.provider.baseUrl.contains("127.0.0.1") || settings.provider.baseUrl.contains("localhost")
-        val useAi = settings.provider.apiKey.isNotBlank() || isLocal
+        val current = settingsAccess.latestSettings(market = true)
+        if (current.marketRoute() != settings.marketRoute() || current.provider != settings.provider ||
+            current.activeChannelId != settings.activeChannelId || market.value.route != current.marketRoute()) {
+            throw SettingsProblem("市场来源或模型渠道已变更，请重新发起搜索")
+        }
+        val useAi = ModelCatalogHelper.isConfigured(current.provider)
 
         val recs = if (useAi && catalog.plugins.isNotEmpty()) {
             pluginEngine.aiSearchPlugins(query, settings.provider, transport)
