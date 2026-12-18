@@ -187,14 +187,8 @@ class KernelToolBus(
         }
     }
 
-    fun requiresUserApproval(toolName: String, mode: AgentPermissionMode): Boolean {
-        val privileged = toolName == "shell_exec" || toolName.startsWith("plugin_cli_")
-        return when (mode) {
-            AgentPermissionMode.FULL -> false
-            AgentPermissionMode.CREATOR -> privileged
-            AgentPermissionMode.STANDARD -> true
-        }
-    }
+    fun requiresUserApproval(toolName: String, mode: AgentPermissionMode): Boolean =
+        Companion.requiresUserApproval(toolName, mode)
 
     suspend fun executeTool(
         name: String,
@@ -305,10 +299,8 @@ class KernelToolBus(
         return "插件 ${plugin.name} 未声明可执行端点"
     }
 
-    fun pluginToolName(pluginId: String, isCli: Boolean = false): String {
-        val clean = pluginId.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9_]"), "_").take(42)
-        return if (isCli) "plugin_cli_$clean" else "plugin_http_$clean"
-    }
+    fun pluginToolName(pluginId: String, isCli: Boolean = false): String =
+        Companion.pluginToolName(pluginId, isCli)
 
     suspend fun fetchReadableWebPage(rawUrl: String): String = withContext(Dispatchers.IO) {
         val url = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) rawUrl else "https://$rawUrl"
@@ -354,6 +346,20 @@ class KernelToolBus(
     }
 
     companion object {
+        fun pluginToolName(pluginId: String, isCli: Boolean = false): String {
+            val clean = pluginId.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9_]"), "_").take(42)
+            return if (isCli) "plugin_cli_$clean" else "plugin_http_$clean"
+        }
+
+        fun requiresUserApproval(toolName: String, mode: AgentPermissionMode): Boolean {
+            val privileged = toolName == "shell_exec" || toolName.startsWith("plugin_cli_")
+            return when (mode) {
+                AgentPermissionMode.FULL -> false
+                AgentPermissionMode.CREATOR -> privileged
+                AgentPermissionMode.STANDARD -> true
+            }
+        }
+
         private val SCRIPT_STYLE_REGEX = Regex("<(script|style|noscript|svg)[^>]*>[\\s\\S]*?</\\1>", RegexOption.IGNORE_CASE)
         private val TAG_REGEX = Regex("<[^>]+>")
         private val WHITESPACE_REGEX = Regex("[ \\t\\x0B\\f\\r]+")

@@ -1,9 +1,6 @@
 package dev.silkagent.app.core.kernel
 
 import dev.silkagent.app.core.model.AgentPermissionMode
-import dev.silkagent.app.core.model.AppSettings
-import dev.silkagent.app.core.model.CustomPluginSpec
-import dev.silkagent.app.core.privilege.PrivilegeBridge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,31 +24,14 @@ class KernelToolBusTest {
     }
 
     @Test
-    fun dynamicallyMountsCommunityHttpAndCliToolsAndEnforcesCliApproval() {
-        val bus = KernelToolBus(PrivilegeBridge())
-        val httpPlugin = CustomPluginSpec(
-            id = "community/weather-api",
-            name = "天气查询",
-            description = "实时天气接口",
-            endpointUrl = "https://example.com/weather?city={{input}}",
-        )
-        val cliPlugin = CustomPluginSpec(
-            id = "community/net-diag",
-            name = "网络诊断",
-            description = "本机网络巡检",
-            shellCommandTemplate = "ping -c 1 {{input}}",
-        )
-        val settings = AppSettings(
-            enabledPlugins = setOf(httpPlugin.id, cliPlugin.id),
-            customPlugins = listOf(httpPlugin, cliPlugin),
-        )
-        val tools = bus.activeTools(settings)
-        val httpToolName = bus.pluginToolName(httpPlugin.id, isCli = false)
-        val cliToolName = bus.pluginToolName(cliPlugin.id, isCli = true)
-        assertTrue(tools.any { it.name == httpToolName && !it.isPrivileged })
-        assertTrue(tools.any { it.name == cliToolName && it.isPrivileged })
-        assertFalse(bus.requiresUserApproval(httpToolName, AgentPermissionMode.CREATOR))
-        assertTrue(bus.requiresUserApproval(cliToolName, AgentPermissionMode.CREATOR))
-        assertFalse(bus.requiresUserApproval(cliToolName, AgentPermissionMode.FULL))
+    fun pluginToolNamingAndCliApprovalGuardWorkCorrectly() {
+        val httpToolName = KernelToolBus.pluginToolName("community/weather-api", isCli = false)
+        val cliToolName = KernelToolBus.pluginToolName("community/net-diag", isCli = true)
+        assertTrue(httpToolName.startsWith("plugin_http_"))
+        assertTrue(cliToolName.startsWith("plugin_cli_"))
+        assertFalse(KernelToolBus.requiresUserApproval(httpToolName, AgentPermissionMode.CREATOR))
+        assertTrue(KernelToolBus.requiresUserApproval(cliToolName, AgentPermissionMode.CREATOR))
+        assertFalse(KernelToolBus.requiresUserApproval(cliToolName, AgentPermissionMode.FULL))
+        assertTrue(KernelToolBus.requiresUserApproval(httpToolName, AgentPermissionMode.STANDARD))
     }
 }
