@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import dev.silkagent.app.core.model.AgentPermissionMode
 import dev.silkagent.app.core.model.AppSettings
 import dev.silkagent.app.core.model.ProviderConfig
 import dev.silkagent.app.core.model.ProviderPresets
@@ -29,59 +30,17 @@ class SettingsStore(private val context: Context) {
         val SYSTEM_PROMPT = stringPreferencesKey("provider_system_prompt")
         val TEMPERATURE = floatPreferencesKey("provider_temperature")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val PERMISSION_MODE = stringPreferencesKey("permission_mode")
         val FROSTED_GLASS = booleanPreferencesKey("enable_frosted_glass")
     }
 
     val settingsFlow: Flow<AppSettings> = context.silkDataStore.data.map { prefs ->
-        val presetId = prefs[Keys.PRESET_ID] ?: ProviderPresets.deepSeek.id
-        val preset = ProviderPresets.byId(presetId)
-        val protocol = prefs[Keys.PROTOCOL]
-            ?.let { runCatching { ProviderProtocol.valueOf(it) }.getOrNull() }
-            ?: preset.protocol
-        val themeMode = prefs[Keys.THEME_MODE]
-            ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
-            ?: ThemeMode.SYSTEM
-
-        AppSettings(
-            provider = ProviderConfig(
-                presetId = presetId,
-                protocol = protocol,
-                baseUrl = prefs[Keys.BASE_URL] ?: preset.defaultBaseUrl,
-                apiKey = prefs[Keys.API_KEY] ?: "",
-                model = prefs[Keys.MODEL] ?: preset.defaultModel,
-                systemPrompt = prefs[Keys.SYSTEM_PROMPT]
-                    ?: "You are SilkAgent, a concise, accurate, and helpful AI assistant.",
-                temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
-            ),
-            themeMode = themeMode,
-            enableFrostedGlass = prefs[Keys.FROSTED_GLASS] ?: true,
-        )
+        decode(prefs)
     }
 
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
         context.silkDataStore.edit { prefs ->
-            val currentPresetId = prefs[Keys.PRESET_ID] ?: ProviderPresets.deepSeek.id
-            val preset = ProviderPresets.byId(currentPresetId)
-            val current = AppSettings(
-                provider = ProviderConfig(
-                    presetId = currentPresetId,
-                    protocol = prefs[Keys.PROTOCOL]
-                        ?.let { runCatching { ProviderProtocol.valueOf(it) }.getOrNull() }
-                        ?: preset.protocol,
-                    baseUrl = prefs[Keys.BASE_URL] ?: preset.defaultBaseUrl,
-                    apiKey = prefs[Keys.API_KEY] ?: "",
-                    model = prefs[Keys.MODEL] ?: preset.defaultModel,
-                    systemPrompt = prefs[Keys.SYSTEM_PROMPT]
-                        ?: "You are SilkAgent, a concise, accurate, and helpful AI assistant.",
-                    temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
-                ),
-                themeMode = prefs[Keys.THEME_MODE]
-                    ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
-                    ?: ThemeMode.SYSTEM,
-                enableFrostedGlass = prefs[Keys.FROSTED_GLASS] ?: true,
-            )
-
-            val next = transform(current)
+            val next = transform(decode(prefs))
             prefs[Keys.PRESET_ID] = next.provider.presetId
             prefs[Keys.PROTOCOL] = next.provider.protocol.name
             prefs[Keys.BASE_URL] = next.provider.baseUrl.trim()
@@ -90,7 +49,38 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.SYSTEM_PROMPT] = next.provider.systemPrompt
             prefs[Keys.TEMPERATURE] = next.provider.temperature.coerceIn(0f, 2f)
             prefs[Keys.THEME_MODE] = next.themeMode.name
+            prefs[Keys.PERMISSION_MODE] = next.permissionMode.name
             prefs[Keys.FROSTED_GLASS] = next.enableFrostedGlass
         }
+    }
+
+    private fun decode(prefs: Preferences): AppSettings {
+        val presetId = prefs[Keys.PRESET_ID] ?: ProviderPresets.deepSeek.id
+        val preset = ProviderPresets.byId(presetId)
+        val protocol = prefs[Keys.PROTOCOL]
+            ?.let { runCatching { ProviderProtocol.valueOf(it) }.getOrNull() }
+            ?: preset.protocol
+        val themeMode = prefs[Keys.THEME_MODE]
+            ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
+            ?: ThemeMode.DARK
+        val permissionMode = prefs[Keys.PERMISSION_MODE]
+            ?.let { runCatching { AgentPermissionMode.valueOf(it) }.getOrNull() }
+            ?: AgentPermissionMode.CREATOR
+
+        return AppSettings(
+            provider = ProviderConfig(
+                presetId = presetId,
+                protocol = protocol,
+                baseUrl = prefs[Keys.BASE_URL] ?: preset.defaultBaseUrl,
+                apiKey = prefs[Keys.API_KEY] ?: "",
+                model = prefs[Keys.MODEL] ?: preset.defaultModel,
+                systemPrompt = prefs[Keys.SYSTEM_PROMPT]
+                    ?: "你是 SilkAgent，一个高效、精准、善于拆解任务的原生 AI 助手。",
+                temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
+            ),
+            themeMode = themeMode,
+            permissionMode = permissionMode,
+            enableFrostedGlass = prefs[Keys.FROSTED_GLASS] ?: true,
+        )
     }
 }

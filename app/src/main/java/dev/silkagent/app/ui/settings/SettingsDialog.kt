@@ -278,7 +278,7 @@ fun SettingsOverlay(
                 Button(
                     onClick = {
                         onSave(
-                            AppSettings(
+                            settings.copy(
                                 provider = ProviderConfig(
                                     presetId = presetId,
                                     protocol = protocol,
@@ -297,7 +297,7 @@ fun SettingsOverlay(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().height(46.dp),
                 ) {
-                    Text("Save Configuration", fontWeight = FontWeight.SemiBold)
+                    Text("保存配置", fontWeight = FontWeight.SemiBold)
                 }
             }
         }

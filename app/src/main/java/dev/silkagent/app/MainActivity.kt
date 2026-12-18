@@ -15,26 +15,31 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalDrawerSheet
@@ -52,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,14 +65,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.silkagent.app.core.model.AppSettings
+import dev.silkagent.app.core.model.ChatSession
+import dev.silkagent.app.core.model.ProviderPresets
+import dev.silkagent.app.core.model.SessionTaskItem
+import dev.silkagent.app.core.model.WorkspaceViewTab
 import dev.silkagent.app.ui.chat.ChatUiState
 import dev.silkagent.app.ui.chat.ChatViewModel
+import dev.silkagent.app.ui.chat.FloatingTaskDock
 import dev.silkagent.app.ui.chat.SilkChatList
 import dev.silkagent.app.ui.chat.SilkComposer
 import dev.silkagent.app.ui.settings.SettingsOverlay
 import dev.silkagent.app.ui.sidebar.SidebarPanel
 import dev.silkagent.app.ui.theme.LocalSilkPalette
 import dev.silkagent.app.ui.theme.SilkTheme
+import dev.silkagent.app.ui.workspace.ContextInsightView
+import dev.silkagent.app.ui.workspace.TaskBoardView
+import dev.silkagent.app.ui.workspace.TrajectoryView
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -89,9 +104,15 @@ class MainActivity : ComponentActivity() {
                     onStop = vm::stopGeneration,
                     onNewChat = vm::createNewSession,
                     onSelectSession = vm::selectSession,
+                    onSelectTab = vm::selectTab,
                     onTogglePin = vm::togglePin,
                     onDeleteSession = vm::deleteSession,
                     onSearchChange = vm::setSearchQuery,
+                    onAddTask = vm::addTask,
+                    onToggleTask = vm::toggleTask,
+                    onDeleteTask = vm::deleteTask,
+                    onCyclePermission = vm::cyclePermissionMode,
+                    onQuickSelectModel = vm::selectQuickModel,
                     onDismissBanner = vm::dismissBanner,
                     onSaveSettings = { next -> vm.updateSettings { next } },
                 )
@@ -116,13 +137,19 @@ private fun SilkAgentRoot(
     state: ChatUiState,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
-    onNewChat: () -> Unit,
+    onNewChat: (String) -> Unit,
     onSelectSession: (String) -> Unit,
-    onTogglePin: (dev.silkagent.app.core.model.ChatSession) -> Unit,
+    onSelectTab: (WorkspaceViewTab) -> Unit,
+    onTogglePin: (ChatSession) -> Unit,
     onDeleteSession: (String) -> Unit,
     onSearchChange: (String) -> Unit,
+    onAddTask: (String) -> Unit,
+    onToggleTask: (SessionTaskItem) -> Unit,
+    onDeleteTask: (String) -> Unit,
+    onCyclePermission: () -> Unit,
+    onQuickSelectModel: (String) -> Unit,
     onDismissBanner: () -> Unit,
-    onSaveSettings: (dev.silkagent.app.core.model.AppSettings) -> Unit,
+    onSaveSettings: (AppSettings) -> Unit,
 ) {
     val palette = LocalSilkPalette.current
     var showSettings by remember { mutableStateOf(false) }
@@ -131,10 +158,12 @@ private fun SilkAgentRoot(
     val scope = rememberCoroutineScope()
 
     val activeTitle = remember(state.sessions, state.activeSessionId) {
-        state.sessions.firstOrNull { it.id == state.activeSessionId }?.title ?: "New Conversation"
+        state.sessions.firstOrNull { it.id == state.activeSessionId }?.title ?: "新会话"
     }
+    val apiConfigured = state.settings.provider.apiKey.isNotBlank() ||
+        state.settings.provider.baseUrl.contains("127.0.0.1") ||
+        state.settings.provider.baseUrl.contains("localhost")
 
-    // Graded frosted glass: ONLY blur underlying surface when Settings overlay is visible on Android 12+
     val canHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && state.settings.enableFrostedGlass
     val backdropBlur by animateDpAsState(
         targetValue = if (showSettings && canHardwareBlur) 14.dp else 0.dp,
@@ -148,7 +177,7 @@ private fun SilkAgentRoot(
                 .fillMaxSize()
                 .then(if (backdropBlur > 0.dp) Modifier.blur(backdropBlur) else Modifier),
         ) {
-            val isWide = maxWidth >= 840.dp
+            val isWide = maxWidth >= 820.dp
 
             if (isWide) {
                 Row(modifier = Modifier.fillMaxSize()) {
@@ -157,27 +186,43 @@ private fun SilkAgentRoot(
                             SidebarPanel(
                                 sessions = state.sessions,
                                 activeSessionId = state.activeSessionId,
+                                activeWorkspace = state.activeWorkspace,
+                                activeTab = state.activeTab,
+                                isStreaming = state.isStreaming,
+                                providerPresetId = state.settings.provider.presetId,
+                                apiKeyConfigured = apiConfigured,
                                 searchQuery = state.searchQuery,
                                 onSearchChange = onSearchChange,
                                 onNewChat = onNewChat,
                                 onSelectSession = onSelectSession,
+                                onSelectTab = onSelectTab,
                                 onTogglePin = onTogglePin,
                                 onDeleteSession = onDeleteSession,
                                 onOpenSettings = { showSettings = true },
-                                modifier = Modifier.width(284.dp),
+                                onCollapseSidebar = { desktopSidebarOpen = false },
+                                modifier = Modifier.width(276.dp),
                             )
-                            VerticalDivider(color = palette.glassBorder, thickness = 0.5.dp)
+                            VerticalDivider(color = palette.divider, thickness = 0.5.dp)
                         }
                     }
 
                     ChatWorkspacePane(
                         title = activeTitle,
                         state = state,
+                        isWide = true,
+                        showMenuButton = !desktopSidebarOpen,
+                        apiConfigured = apiConfigured,
                         onToggleMenu = { desktopSidebarOpen = !desktopSidebarOpen },
-                        onNewChat = onNewChat,
+                        onNewChat = { onNewChat(state.activeWorkspace) },
+                        onSelectTab = onSelectTab,
                         onOpenSettings = { showSettings = true },
                         onSend = onSend,
                         onStop = onStop,
+                        onAddTask = onAddTask,
+                        onToggleTask = onToggleTask,
+                        onDeleteTask = onDeleteTask,
+                        onCyclePermission = onCyclePermission,
+                        onQuickSelectModel = onQuickSelectModel,
                         onDismissBanner = onDismissBanner,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
@@ -189,19 +234,28 @@ private fun SilkAgentRoot(
                     drawerContent = {
                         ModalDrawerSheet(
                             drawerContainerColor = Color.Transparent,
-                            modifier = Modifier.width(300.dp),
+                            modifier = Modifier.width(292.dp),
                         ) {
                             SidebarPanel(
                                 sessions = state.sessions,
                                 activeSessionId = state.activeSessionId,
+                                activeWorkspace = state.activeWorkspace,
+                                activeTab = state.activeTab,
+                                isStreaming = state.isStreaming,
+                                providerPresetId = state.settings.provider.presetId,
+                                apiKeyConfigured = apiConfigured,
                                 searchQuery = state.searchQuery,
                                 onSearchChange = onSearchChange,
-                                onNewChat = {
-                                    onNewChat()
+                                onNewChat = { ws ->
+                                    onNewChat(ws)
                                     scope.launch { drawerState.close() }
                                 },
                                 onSelectSession = { id ->
                                     onSelectSession(id)
+                                    scope.launch { drawerState.close() }
+                                },
+                                onSelectTab = { tab ->
+                                    onSelectTab(tab)
                                     scope.launch { drawerState.close() }
                                 },
                                 onTogglePin = onTogglePin,
@@ -210,6 +264,7 @@ private fun SilkAgentRoot(
                                     scope.launch { drawerState.close() }
                                     showSettings = true
                                 },
+                                onCollapseSidebar = { scope.launch { drawerState.close() } },
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -218,11 +273,20 @@ private fun SilkAgentRoot(
                     ChatWorkspacePane(
                         title = activeTitle,
                         state = state,
+                        isWide = false,
+                        showMenuButton = true,
+                        apiConfigured = apiConfigured,
                         onToggleMenu = { scope.launch { drawerState.open() } },
-                        onNewChat = onNewChat,
+                        onNewChat = { onNewChat(state.activeWorkspace) },
+                        onSelectTab = onSelectTab,
                         onOpenSettings = { showSettings = true },
                         onSend = onSend,
                         onStop = onStop,
+                        onAddTask = onAddTask,
+                        onToggleTask = onToggleTask,
+                        onDeleteTask = onDeleteTask,
+                        onCyclePermission = onCyclePermission,
+                        onQuickSelectModel = onQuickSelectModel,
                         onDismissBanner = onDismissBanner,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -251,15 +315,27 @@ private fun SilkAgentRoot(
 private fun ChatWorkspacePane(
     title: String,
     state: ChatUiState,
+    isWide: Boolean,
+    showMenuButton: Boolean,
+    apiConfigured: Boolean,
     onToggleMenu: () -> Unit,
     onNewChat: () -> Unit,
+    onSelectTab: (WorkspaceViewTab) -> Unit,
     onOpenSettings: () -> Unit,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
+    onAddTask: (String) -> Unit,
+    onToggleTask: (SessionTaskItem) -> Unit,
+    onDeleteTask: (String) -> Unit,
+    onCyclePermission: () -> Unit,
+    onQuickSelectModel: (String) -> Unit,
     onDismissBanner: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSilkPalette.current
+    val providerName = remember(state.settings.provider.presetId) {
+        ProviderPresets.byId(state.settings.provider.presetId).name
+    }
 
     Column(
         modifier = modifier
@@ -268,54 +344,135 @@ private fun ChatWorkspacePane(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        // Top minimal header
+        // Row 1: Workstation Title + Inline Mode / Status Pills + Quick Actions
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                IconButton(onClick = onToggleMenu) {
-                    Icon(
-                        imageVector = Icons.Rounded.Menu,
-                        contentDescription = "Toggle sidebar",
-                        tint = palette.textPrimary,
-                    )
+                if (showMenuButton) {
+                    IconButton(
+                        onClick = onToggleMenu,
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Menu,
+                            contentDescription = "打开侧边栏",
+                            tint = palette.textPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
                 Text(
                     text = title,
                     color = palette.textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 6.dp),
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+
+                if (isWide) {
+                    Text(
+                        text = state.settings.permissionMode.label,
+                        color = palette.textSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onCyclePermission)
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
+                    Surface(
+                        onClick = onOpenSettings,
+                        shape = RoundedCornerShape(999.dp),
+                        color = palette.surfaceHover,
+                        border = BorderStroke(0.5.dp, palette.glassBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (apiConfigured) palette.success else palette.warning),
+                            )
+                            Text(
+                                text = "$providerName · ${state.settings.provider.model}",
+                                color = palette.textPrimary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
             }
+
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onNewChat) {
+                IconButton(onClick = onNewChat, modifier = Modifier.size(32.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
-                        contentDescription = "New chat",
-                        tint = palette.textSecondary,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                IconButton(onClick = onOpenSettings) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Settings",
+                        contentDescription = "新会话",
                         tint = palette.textSecondary,
                         modifier = Modifier.size(20.dp),
                     )
                 }
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "设置",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
+
+        // Row 2: View Tab Strip ("对话 | 轨迹 | 上下文 | 任务") with cobalt bottom bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(22.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (tab in WorkspaceViewTab.entries) {
+                val active = state.activeTab == tab
+                Column(
+                    modifier = Modifier
+                        .clickable { onSelectTab(tab) }
+                        .padding(top = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = tab.label,
+                        color = if (active) palette.accent else palette.textSecondary,
+                        fontSize = 13.5.sp,
+                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(28.dp)
+                            .height(2.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(if (active) palette.accent else Color.Transparent),
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
 
         val banner = state.bannerMessage
         if (banner != null) {
@@ -324,35 +481,79 @@ private fun ChatWorkspacePane(
                     onDismissBanner()
                     onOpenSettings()
                 },
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = palette.accentSoft,
                 border = BorderStroke(0.5.dp, palette.glassBorder),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(horizontal = 18.dp, vertical = 6.dp),
             ) {
                 Text(
                     text = banner,
                     color = palette.accent,
                     fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                 )
             }
         }
 
-        SilkChatList(
-            messages = state.messages,
-            modelName = state.settings.provider.model,
-            onStarterClick = onSend,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        )
+        when (state.activeTab) {
+            WorkspaceViewTab.CHAT -> {
+                SilkChatList(
+                    messages = state.messages,
+                    modelName = state.settings.provider.model,
+                    showMinimapRail = isWide,
+                    onStarterClick = onSend,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
 
-        SilkComposer(
-            isStreaming = state.isStreaming,
-            modelBadge = state.settings.provider.model,
-            onSend = onSend,
-            onStop = onStop,
-            onOpenSettings = onOpenSettings,
-        )
+                FloatingTaskDock(
+                    tasks = state.tasks,
+                    onToggleTask = onToggleTask,
+                    onOpenTasksTab = { onSelectTab(WorkspaceViewTab.TASKS) },
+                )
+
+                SilkComposer(
+                    isStreaming = state.isStreaming,
+                    modelBadge = state.settings.provider.model,
+                    presetId = state.settings.provider.presetId,
+                    permissionMode = state.settings.permissionMode,
+                    telemetry = state.telemetry,
+                    onSend = onSend,
+                    onStop = onStop,
+                    onCyclePermission = onCyclePermission,
+                    onQuickSelectModel = onQuickSelectModel,
+                    onOpenSettings = onOpenSettings,
+                    onOpenTasks = { onSelectTab(WorkspaceViewTab.TASKS) },
+                )
+            }
+
+            WorkspaceViewTab.TRAJECTORY -> {
+                TrajectoryView(
+                    messages = state.messages,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            }
+
+            WorkspaceViewTab.CONTEXT -> {
+                ContextInsightView(
+                    messages = state.messages,
+                    systemPrompt = state.settings.provider.systemPrompt,
+                    telemetry = state.telemetry,
+                    contextWindow = state.settings.contextWindowTokens,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            }
+
+            WorkspaceViewTab.TASKS -> {
+                TaskBoardView(
+                    tasks = state.tasks,
+                    onAddTask = onAddTask,
+                    onToggleTask = onToggleTask,
+                    onDeleteTask = onDeleteTask,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            }
+        }
     }
 }

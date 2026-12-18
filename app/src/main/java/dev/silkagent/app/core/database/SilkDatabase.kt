@@ -15,6 +15,7 @@ import androidx.room.RoomDatabase
 import dev.silkagent.app.core.model.ChatMessage
 import dev.silkagent.app.core.model.ChatSession
 import dev.silkagent.app.core.model.MessageRole
+import dev.silkagent.app.core.model.SessionTaskItem
 import dev.silkagent.app.core.model.ToolCallItem
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -24,6 +25,7 @@ import kotlinx.serialization.json.Json
 @Entity(tableName = "sessions")
 data class SessionEntity(
     @PrimaryKey val id: String,
+    val workspace: String = "默认工作区",
     val title: String,
     val model: String,
     val createdAt: Long,
@@ -50,8 +52,30 @@ data class MessageEntity(
     val content: String,
     val reasoning: String = "",
     val reasoningDurationMs: Long = 0L,
+    val totalDurationMs: Long = 0L,
+    val tokensPerSec: Float = 0f,
     val toolCallsJson: String = "[]",
     val isError: Boolean = false,
+    val createdAt: Long,
+)
+
+@Entity(
+    tableName = "session_tasks",
+    foreignKeys = [
+        ForeignKey(
+            entity = SessionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["sessionId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index(value = ["sessionId", "createdAt"])],
+)
+data class TaskEntity(
+    @PrimaryKey val id: String,
+    val sessionId: String,
+    val title: String,
+    val done: Boolean = false,
     val createdAt: Long,
 )
 
@@ -64,7 +88,9 @@ interface SessionDao {
         """
         SELECT DISTINCT s.* FROM sessions s
         LEFT JOIN messages m ON m.sessionId = s.id
-        WHERE s.title LIKE '%' || :query || '%' OR m.content LIKE '%' || :query || '%'
+        WHERE s.title LIKE '%' || :query || '%'
+           OR s.workspace LIKE '%' || :query || '%'
+           OR m.content LIKE '%' || :query || '%'
         ORDER BY s.pinned DESC, s.updatedAt DESC
         """
     )
@@ -101,14 +127,30 @@ interface MessageDao {
     suspend fun deleteBySession(sessionId: String)
 }
 
+@Dao
+interface TaskDao {
+    @Query("SELECT * FROM session_tasks WHERE sessionId = :sessionId ORDER BY createdAt ASC")
+    fun observeBySession(sessionId: String): Flow<List<TaskEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(task: TaskEntity)
+
+    @Query("UPDATE session_tasks SET done = :done WHERE id = :taskId")
+    suspend fun setDone(taskId: String, done: Boolean)
+
+    @Query("DELETE FROM session_tasks WHERE id = :taskId")
+    suspend fun deleteById(taskId: String)
+}
+
 @Database(
-    entities = [SessionEntity::class, MessageEntity::class],
-    version = 1,
+    entities = [SessionEntity::class, MessageEntity::class, TaskEntity::class],
+    version = 2,
     exportSchema = false,
 )
 abstract class SilkDatabase : RoomDatabase() {
     abstract fun sessionDao(): SessionDao
     abstract fun messageDao(): MessageDao
+    abstract fun taskDao(): TaskDao
 
     companion object {
         @Volatile
@@ -136,6 +178,10 @@ class ChatRepository(private val db: SilkDatabase) {
 
     fun observeMessages(sessionId: String): Flow<List<ChatMessage>> {
         return db.messageDao().observeBySession(sessionId).map { list -> list.map { it.toModel(json) } }
+    }
+
+    fun observeTasks(sessionId: String): Flow<List<SessionTaskItem>> {
+        return db.taskDao().observeBySession(sessionId).map { list -> list.map { it.toModel() } }
     }
 
     suspend fun getMessages(sessionId: String): List<ChatMessage> {
@@ -166,8 +212,21 @@ class ChatRepository(private val db: SilkDatabase) {
         db.messageDao().upsert(message.toEntity(json))
     }
 
+    suspend fun upsertTask(task: SessionTaskItem) {
+        db.taskDao().upsert(task.toEntity())
+    }
+
+    suspend fun toggleTask(taskId: String, done: Boolean) {
+        db.taskDao().setDone(taskId, done)
+    }
+
+    suspend fun deleteTask(taskId: String) {
+        db.taskDao().deleteById(taskId)
+    }
+
     private fun SessionEntity.toModel() = ChatSession(
         id = id,
+        workspace = workspace,
         title = title,
         model = model,
         createdAt = createdAt,
@@ -177,6 +236,7 @@ class ChatRepository(private val db: SilkDatabase) {
 
     private fun ChatSession.toEntity() = SessionEntity(
         id = id,
+        workspace = workspace,
         title = title,
         model = model,
         createdAt = createdAt,
@@ -191,6 +251,8 @@ class ChatRepository(private val db: SilkDatabase) {
         content = content,
         reasoning = reasoning,
         reasoningDurationMs = reasoningDurationMs,
+        totalDurationMs = totalDurationMs,
+        tokensPerSec = tokensPerSec,
         toolCalls = runCatching { json.decodeFromString<List<ToolCallItem>>(toolCallsJson) }.getOrDefault(emptyList()),
         isStreaming = false,
         isError = isError,
@@ -204,8 +266,26 @@ class ChatRepository(private val db: SilkDatabase) {
         content = content,
         reasoning = reasoning,
         reasoningDurationMs = reasoningDurationMs,
+        totalDurationMs = totalDurationMs,
+        tokensPerSec = tokensPerSec,
         toolCallsJson = runCatching { json.encodeToString(toolCalls) }.getOrDefault("[]"),
         isError = isError,
+        createdAt = createdAt,
+    )
+
+    private fun TaskEntity.toModel() = SessionTaskItem(
+        id = id,
+        sessionId = sessionId,
+        title = title,
+        done = done,
+        createdAt = createdAt,
+    )
+
+    private fun SessionTaskItem.toEntity() = TaskEntity(
+        id = id,
+        sessionId = sessionId,
+        title = title,
+        done = done,
         createdAt = createdAt,
     )
 }

@@ -65,8 +65,8 @@ fun SilkMarkdownView(
                 when (block) {
                     is MarkdownBlock.Heading -> {
                         val size = when (block.level) {
-                            1 -> 21.sp
-                            2 -> 18.sp
+                            1 -> 20.sp
+                            2 -> 17.5.sp
                             3 -> 16.sp
                             else -> 15.sp
                         }
@@ -74,8 +74,9 @@ fun SilkMarkdownView(
                             text = rememberInlineAnnotated(block.text, palette),
                             color = palette.textPrimary,
                             fontSize = size,
-                            lineHeight = size * 1.35f,
+                            lineHeight = size * 1.4f,
                             fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 4.dp),
                         )
                     }
 
@@ -84,7 +85,7 @@ fun SilkMarkdownView(
                             text = rememberInlineAnnotated(block.text, palette),
                             color = palette.textPrimary,
                             fontSize = 15.sp,
-                            lineHeight = 24.sp,
+                            lineHeight = 25.sp,
                         )
                     }
 
@@ -98,7 +99,7 @@ fun SilkMarkdownView(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(palette.thinkingBg)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
                         ) {
                             Box(
                                 modifier = Modifier
@@ -112,27 +113,27 @@ fun SilkMarkdownView(
                                 text = rememberInlineAnnotated(block.text, palette),
                                 color = palette.textSecondary,
                                 fontSize = 14.sp,
-                                lineHeight = 21.sp,
+                                lineHeight = 22.sp,
                             )
                         }
                     }
 
                     is MarkdownBlock.BulletList -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             for (item in block.items) {
                                 Row(modifier = Modifier.fillMaxWidth()) {
                                     Text(
                                         text = "•",
-                                        color = palette.accent,
+                                        color = palette.textSecondary,
                                         fontSize = 15.sp,
-                                        lineHeight = 23.sp,
-                                        modifier = Modifier.padding(end = 8.dp),
+                                        lineHeight = 24.sp,
+                                        modifier = Modifier.padding(end = 9.dp),
                                     )
                                     Text(
                                         text = rememberInlineAnnotated(item, palette),
                                         color = palette.textPrimary,
                                         fontSize = 15.sp,
-                                        lineHeight = 23.sp,
+                                        lineHeight = 24.sp,
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -141,22 +142,22 @@ fun SilkMarkdownView(
                     }
 
                     is MarkdownBlock.OrderedList -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             for ((num, item) in block.items) {
                                 Row(modifier = Modifier.fillMaxWidth()) {
                                     Text(
                                         text = "$num.",
-                                        color = palette.accent,
-                                        fontSize = 14.sp,
+                                        color = palette.textSecondary,
+                                        fontSize = 14.5.sp,
                                         fontWeight = FontWeight.Medium,
-                                        lineHeight = 23.sp,
+                                        lineHeight = 24.sp,
                                         modifier = Modifier.padding(end = 8.dp),
                                     )
                                     Text(
                                         text = rememberInlineAnnotated(item, palette),
                                         color = palette.textPrimary,
                                         fontSize = 15.sp,
-                                        lineHeight = 23.sp,
+                                        lineHeight = 24.sp,
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -167,7 +168,7 @@ fun SilkMarkdownView(
                     MarkdownBlock.Divider -> {
                         HorizontalDivider(
                             modifier = Modifier.padding(vertical = 4.dp),
-                            color = palette.glassBorder,
+                            color = palette.divider,
                         )
                     }
                 }
@@ -193,7 +194,7 @@ private fun CodeBlockCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = palette.codeBackground,
         border = BorderStroke(0.5.dp, palette.glassBorder),
         modifier = Modifier.fillMaxWidth(),
@@ -219,13 +220,13 @@ private fun CodeBlockCard(
                         clipboard.setText(AnnotatedString(code))
                         copied = true
                     },
-                    modifier = Modifier.size(30.dp),
+                    modifier = Modifier.size(28.dp),
                 ) {
                     Icon(
                         imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                         contentDescription = "Copy code",
-                        tint = if (copied) palette.accent else palette.textSecondary,
-                        modifier = Modifier.size(15.dp),
+                        tint = if (copied) palette.success else palette.textSecondary,
+                        modifier = Modifier.size(14.dp),
                     )
                 }
             }
@@ -271,7 +272,7 @@ private fun rememberInlineAnnotated(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 13.sp,
                         background = palette.inlineCodeBg,
-                        color = palette.accent,
+                        color = palette.textPrimary,
                     )
                 ) {
                     append(" ${token.text} ")

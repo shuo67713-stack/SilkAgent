@@ -3,6 +3,6 @@
     <style name="Theme.SilkAgent" parent="android:Theme.Material.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowBackground">#FF0B0E14</item>
+        <item name="android:windowBackground">#FF171719</item>
     </style>
 </resources>
