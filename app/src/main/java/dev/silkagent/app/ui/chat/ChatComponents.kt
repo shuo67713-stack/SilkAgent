@@ -1,8 +1,6 @@
 package dev.silkagent.app.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -59,6 +57,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -77,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.silkagent.app.core.model.AgentPermissionMode
+import dev.silkagent.app.core.model.ChatLayoutStyle
 import dev.silkagent.app.core.model.ChatMessage
 import dev.silkagent.app.core.model.MessageRole
 import dev.silkagent.app.core.model.ProviderPresets
@@ -84,6 +84,13 @@ import dev.silkagent.app.core.model.SessionTaskItem
 import dev.silkagent.app.core.model.SessionTelemetry
 import dev.silkagent.app.core.model.ToolCallItem
 import dev.silkagent.app.ui.markdown.SilkMarkdownView
+import dev.silkagent.app.ui.motion.LocalSilkMotionEnabled
+import dev.silkagent.app.ui.motion.SilkMotion
+import dev.silkagent.app.ui.motion.moPressScale
+import dev.silkagent.app.ui.motion.moRingPulse
+import dev.silkagent.app.ui.motion.moRiseIn
+import dev.silkagent.app.ui.motion.moTickBounce
+import dev.silkagent.app.ui.motion.rememberSilkShimmerBrush
 import dev.silkagent.app.ui.theme.LocalSilkPalette
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -94,11 +101,14 @@ import java.util.Locale
 fun SilkChatList(
     messages: List<ChatMessage>,
     modelName: String,
+    chatLayoutStyle: ChatLayoutStyle = ChatLayoutStyle.DOCUMENT,
     showMinimapRail: Boolean,
     onStarterClick: (String) -> Unit,
+    onToast: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSilkPalette.current
+    val motionEnabled = LocalSilkMotionEnabled.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
@@ -160,7 +170,11 @@ fun SilkChatList(
                     key = { it.id },
                     contentType = { it.role },
                 ) { message ->
-                    ChatMessageRow(message = message)
+                    ChatMessageRow(
+                        message = message,
+                        chatLayoutStyle = chatLayoutStyle,
+                        onToast = onToast,
+                    )
                 }
             }
 
@@ -180,8 +194,8 @@ fun SilkChatList(
 
             androidx.compose.animation.AnimatedVisibility(
                 visible = !isNearBottom,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = SilkMotion.popEnter(motionEnabled),
+                exit = SilkMotion.popExit(motionEnabled),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = if (showMinimapRail) 36.dp else 20.dp, bottom = 12.dp),
@@ -198,7 +212,7 @@ fun SilkChatList(
                     color = palette.surfaceElevated,
                     border = BorderStroke(0.5.dp, palette.glassBorder),
                     shadowElevation = 6.dp,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(36.dp).moPressScale(),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -318,13 +332,16 @@ private fun EmptyHeroView(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
         ) {
-            for (prompt in starters) {
+            starters.forEachIndexed { idx, prompt ->
                 Surface(
                     onClick = { onStarterClick(prompt) },
                     shape = RoundedCornerShape(12.dp),
                     color = palette.surfaceGlass,
                     border = BorderStroke(0.5.dp, palette.glassBorder),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .moRiseIn(key = "starter_$idx", staggerIndex = idx, offsetDp = 12.dp)
+                        .moPressScale(),
                 ) {
                     Text(
                         text = prompt,
@@ -341,16 +358,23 @@ private fun EmptyHeroView(
 }
 
 @Composable
-private fun ChatMessageRow(message: ChatMessage) {
+private fun ChatMessageRow(
+    message: ChatMessage,
+    chatLayoutStyle: ChatLayoutStyle,
+    onToast: (String) -> Unit,
+) {
     val palette = LocalSilkPalette.current
     val clipboard = LocalClipboardManager.current
+    var copyTick by remember { mutableIntStateOf(0) }
     val timeLabel = remember(message.createdAt) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(message.createdAt))
     }
 
     if (message.role == MessageRole.USER) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .moRiseIn(key = message.id, offsetDp = 10.dp),
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -383,8 +407,12 @@ private fun ChatMessageRow(message: ChatMessage) {
                     fontSize = 11.sp,
                 )
                 IconButton(
-                    onClick = { clipboard.setText(AnnotatedString(message.content)) },
-                    modifier = Modifier.size(22.dp),
+                    onClick = {
+                        copyTick++
+                        clipboard.setText(AnnotatedString(message.content))
+                        onToast("已复制到剪贴板")
+                    },
+                    modifier = Modifier.size(22.dp).moTickBounce(copyTick),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.ContentCopy,
@@ -397,7 +425,9 @@ private fun ChatMessageRow(message: ChatMessage) {
         }
     } else {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .moRiseIn(key = message.id, offsetDp = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // Signature workstation status header: "已完成，用时 1分45秒 v" / "思考中..."
@@ -429,6 +459,23 @@ private fun ChatMessageRow(message: ChatMessage) {
                             modifier = Modifier.padding(14.dp),
                         )
                     }
+                } else if (chatLayoutStyle == ChatLayoutStyle.BUBBLE) {
+                    Surface(
+                        shape = RoundedCornerShape(
+                            topStart = 4.dp,
+                            topEnd = 16.dp,
+                            bottomStart = 16.dp,
+                            bottomEnd = 16.dp,
+                        ),
+                        color = palette.surfaceGlass,
+                        border = BorderStroke(0.5.dp, palette.glassBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        SilkMarkdownView(
+                            markdown = message.content,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 12.dp),
+                        )
+                    }
                 } else {
                     SilkMarkdownView(
                         markdown = message.content,
@@ -449,8 +496,12 @@ private fun ChatMessageRow(message: ChatMessage) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     IconButton(
-                        onClick = { clipboard.setText(AnnotatedString(message.content)) },
-                        modifier = Modifier.size(26.dp),
+                        onClick = {
+                            copyTick++
+                            clipboard.setText(AnnotatedString(message.content))
+                            onToast("已复制回复内容")
+                        },
+                        modifier = Modifier.size(26.dp).moTickBounce(copyTick),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.ContentCopy,
@@ -501,12 +552,27 @@ private fun ThinkingStatusHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                text = label,
-                color = palette.textSecondary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Normal,
-            )
+            if (isStreaming) {
+                val shimmerBrush = rememberSilkShimmerBrush(
+                    baseColor = palette.textMuted,
+                    highlightColor = palette.textPrimary,
+                )
+                Text(
+                    text = label,
+                    style = TextStyle(
+                        brush = shimmerBrush,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                )
+            } else {
+                Text(
+                    text = label,
+                    color = palette.textSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Normal,
+                )
+            }
             if (reasoning.isNotBlank()) {
                 Icon(
                     imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -519,8 +585,8 @@ private fun ThinkingStatusHeader(
 
         AnimatedVisibility(
             visible = expanded && reasoning.isNotBlank(),
-            enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
-            exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut(),
+            enter = expandVertically(SilkMotion.springTween(SilkMotion.SpringPreset.SOFT)) + fadeIn(),
+            exit = shrinkVertically(SilkMotion.springTween(SilkMotion.SpringPreset.SOFT)) + fadeOut(),
         ) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -686,18 +752,24 @@ fun FloatingTaskDock(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         for (task in tasks.take(6)) {
+                            var tickCount by remember(task.id) { mutableIntStateOf(0) }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(6.dp))
-                                    .clickable { onToggleTask(task) }
-                                    .padding(vertical = 2.dp),
+                                    .moRingPulse(tickCount, palette.success, 6.dp)
+                                    .clickable {
+                                        tickCount++
+                                        onToggleTask(task)
+                                    }
+                                    .padding(vertical = 2.dp, horizontal = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .size(7.dp)
+                                        .moTickBounce(tickCount)
                                         .clip(CircleShape)
                                         .background(if (task.done) palette.success else palette.warning),
                                 )
@@ -920,7 +992,7 @@ fun SilkComposer(
                                 onClick = onStop,
                                 shape = CircleShape,
                                 color = palette.danger,
-                                modifier = Modifier.size(34.dp),
+                                modifier = Modifier.size(34.dp).moPressScale(),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
@@ -943,7 +1015,7 @@ fun SilkComposer(
                                 enabled = hasText,
                                 shape = CircleShape,
                                 color = if (hasText) palette.accent else palette.accent.copy(alpha = 0.35f),
-                                modifier = Modifier.size(34.dp),
+                                modifier = Modifier.size(34.dp).moPressScale(),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(

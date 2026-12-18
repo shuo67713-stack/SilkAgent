@@ -43,6 +43,13 @@ data class SilkPalette(
     val textMuted: Color,
     val danger: Color,
     val scrim: Color,
+    val settingsRail: Color,
+    val settingsPane: Color,
+    val settingsCard: Color,
+    val settingsCardBorder: Color,
+    val settingsNavActiveBg: Color,
+    val settingsNavActiveIcon: Color,
+    val settingsChipBg: Color,
 )
 
 /**
@@ -73,7 +80,14 @@ private val DarkSilkPalette = SilkPalette(
     textSecondary = Color(0xFFA1A5B0),
     textMuted = Color(0xFF6F7480),
     danger = Color(0xFFF87171),
-    scrim = Color(0x9909090B),
+    scrim = Color(0xB3070709),
+    settingsRail = Color(0xFF141416),
+    settingsPane = Color(0xFF17171A),
+    settingsCard = Color(0xFF1E1E22),
+    settingsCardBorder = Color(0xFF2B2B31),
+    settingsNavActiveBg = Color(0xFF282D44),
+    settingsNavActiveIcon = Color(0xFF6A8CFF),
+    settingsChipBg = Color(0xFF2A2A30),
 )
 
 private val LightSilkPalette = SilkPalette(
@@ -101,7 +115,14 @@ private val LightSilkPalette = SilkPalette(
     textSecondary = Color(0xFF525866),
     textMuted = Color(0xFF8A909E),
     danger = Color(0xFFDC2626),
-    scrim = Color(0x55111827),
+    scrim = Color(0x66111827),
+    settingsRail = Color(0xFFF2F3F7),
+    settingsPane = Color(0xFFF9FAFC),
+    settingsCard = Color(0xFFFFFFFF),
+    settingsCardBorder = Color(0xFFE3E6EE),
+    settingsNavActiveBg = Color(0xFFE6ECFF),
+    settingsNavActiveIcon = Color(0xFF3B63F6),
+    settingsChipBg = Color(0xFFEDF0F6),
 )
 
 val LocalSilkPalette = staticCompositionLocalOf { DarkSilkPalette }

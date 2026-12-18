@@ -14,6 +14,56 @@ enum class ThemeMode(val label: String) {
     SYSTEM("跟随系统"),
 }
 
+enum class MotionMode(val label: String) {
+    AUTO("跟随系统"),
+    ON("开启"),
+    OFF("关闭"),
+}
+
+enum class ChatLayoutStyle(val label: String) {
+    DOCUMENT("文档流"),
+    BUBBLE("气泡"),
+}
+
+@Immutable
+@Serializable
+data class AgentBotPreset(
+    val id: String,
+    val name: String,
+    val model: String,
+    val presetId: String = "deepseek",
+    val systemPrompt: String = "你是 SilkAgent，一个高效、精准、善于拆解任务的原生 AI 助手。",
+    val avatarColorHex: Long = 0xFF6B8AFF,
+    val avatarIcon: String = "spark",
+    val isFeatured: Boolean = false,
+)
+
+object DefaultBotPresets {
+    val chief = AgentBotPreset(
+        id = "bot_chief",
+        name = "Chief",
+        model = "deepseek-reasoner",
+        presetId = "deepseek",
+        systemPrompt = "你是 Chief，SilkAgent 旗舰总控助手，擅长架构设计、深度推理与多步骤任务编排。",
+        avatarColorHex = 0xFF6E8BFF,
+        avatarIcon = "whale",
+        isFeatured = true,
+    )
+
+    val silkCode = AgentBotPreset(
+        id = "bot_silkcode",
+        name = "SilkCode",
+        model = "claude-sonnet-4-20250514",
+        presetId = "anthropic",
+        systemPrompt = "你是 SilkCode，专注原生 Kotlin、系统性能调优与极简高质量工程代码的研发搭档。",
+        avatarColorHex = 0xFFEF476F,
+        avatarIcon = "flower",
+        isFeatured = false,
+    )
+
+    val defaults: List<AgentBotPreset> = listOf(chief, silkCode)
+}
+
 enum class WorkspaceViewTab(val label: String) {
     CHAT("对话"),
     TRAJECTORY("轨迹"),
@@ -94,9 +144,13 @@ data class ProviderConfig(
 data class AppSettings(
     val provider: ProviderConfig = ProviderConfig(),
     val themeMode: ThemeMode = ThemeMode.DARK,
+    val motionMode: MotionMode = MotionMode.ON,
+    val chatLayoutStyle: ChatLayoutStyle = ChatLayoutStyle.DOCUMENT,
     val permissionMode: AgentPermissionMode = AgentPermissionMode.CREATOR,
     val enableFrostedGlass: Boolean = true,
     val contextWindowTokens: Int = 128_000,
+    val activeBotId: String = DefaultBotPresets.chief.id,
+    val bots: List<AgentBotPreset> = DefaultBotPresets.defaults,
 )
 
 @Immutable

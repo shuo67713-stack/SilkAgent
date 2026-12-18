@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import dev.silkagent.app.core.model.ChatSession
 import dev.silkagent.app.core.model.ProviderPresets
 import dev.silkagent.app.core.model.WorkspaceViewTab
+import dev.silkagent.app.ui.motion.moPressScale
 import dev.silkagent.app.ui.theme.LocalSilkPalette
 
 @Composable
@@ -208,7 +209,7 @@ fun SidebarPanel(
             shape = RoundedCornerShape(12.dp),
             color = palette.surfaceHover,
             border = BorderStroke(0.5.dp, palette.glassBorder),
-            modifier = Modifier.fillMaxWidth().height(42.dp),
+            modifier = Modifier.fillMaxWidth().height(42.dp).moPressScale(),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

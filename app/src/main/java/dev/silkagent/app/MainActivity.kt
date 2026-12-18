@@ -5,14 +5,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,7 +45,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,13 +73,19 @@ import dev.silkagent.app.ui.chat.ChatViewModel
 import dev.silkagent.app.ui.chat.FloatingTaskDock
 import dev.silkagent.app.ui.chat.SilkChatList
 import dev.silkagent.app.ui.chat.SilkComposer
+import dev.silkagent.app.ui.motion.LocalSilkMotionEnabled
+import dev.silkagent.app.ui.motion.ProvideSilkMotion
+import dev.silkagent.app.ui.motion.SilkMotion
+import dev.silkagent.app.ui.motion.moPressScale
 import dev.silkagent.app.ui.settings.SettingsOverlay
+import dev.silkagent.app.ui.settings.SettingsOverviewStats
 import dev.silkagent.app.ui.sidebar.SidebarPanel
 import dev.silkagent.app.ui.theme.LocalSilkPalette
 import dev.silkagent.app.ui.theme.SilkTheme
 import dev.silkagent.app.ui.workspace.ContextInsightView
 import dev.silkagent.app.ui.workspace.TaskBoardView
 import dev.silkagent.app.ui.workspace.TrajectoryView
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -98,24 +102,26 @@ class MainActivity : ComponentActivity() {
             val state by vm.uiState.collectAsStateWithLifecycle()
 
             SilkTheme(themeMode = state.settings.themeMode) {
-                SilkAgentRoot(
-                    state = state,
-                    onSend = vm::sendMessage,
-                    onStop = vm::stopGeneration,
-                    onNewChat = vm::createNewSession,
-                    onSelectSession = vm::selectSession,
-                    onSelectTab = vm::selectTab,
-                    onTogglePin = vm::togglePin,
-                    onDeleteSession = vm::deleteSession,
-                    onSearchChange = vm::setSearchQuery,
-                    onAddTask = vm::addTask,
-                    onToggleTask = vm::toggleTask,
-                    onDeleteTask = vm::deleteTask,
-                    onCyclePermission = vm::cyclePermissionMode,
-                    onQuickSelectModel = vm::selectQuickModel,
-                    onDismissBanner = vm::dismissBanner,
-                    onSaveSettings = { next -> vm.updateSettings { next } },
-                )
+                ProvideSilkMotion(mode = state.settings.motionMode) {
+                    SilkAgentRoot(
+                        state = state,
+                        onSend = vm::sendMessage,
+                        onStop = vm::stopGeneration,
+                        onNewChat = vm::createNewSession,
+                        onSelectSession = vm::selectSession,
+                        onSelectTab = vm::selectTab,
+                        onTogglePin = vm::togglePin,
+                        onDeleteSession = vm::deleteSession,
+                        onSearchChange = vm::setSearchQuery,
+                        onAddTask = vm::addTask,
+                        onToggleTask = vm::toggleTask,
+                        onDeleteTask = vm::deleteTask,
+                        onCyclePermission = vm::cyclePermissionMode,
+                        onQuickSelectModel = vm::selectQuickModel,
+                        onDismissBanner = vm::dismissBanner,
+                        onUpdateSettings = vm::updateSettings,
+                    )
+                }
             }
         }
     }
@@ -149,13 +155,28 @@ private fun SilkAgentRoot(
     onCyclePermission: () -> Unit,
     onQuickSelectModel: (String) -> Unit,
     onDismissBanner: () -> Unit,
-    onSaveSettings: (AppSettings) -> Unit,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
 ) {
     val palette = LocalSilkPalette.current
+    val motionEnabled = LocalSilkMotionEnabled.current
     var showSettings by remember { mutableStateOf(false) }
     var desktopSidebarOpen by remember { mutableStateOf(true) }
+    var toastText by remember { mutableStateOf<String?>(null) }
+    var toastSeq by remember { mutableIntStateOf(0) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+
+    fun showToast(msg: String) {
+        toastText = msg
+        toastSeq++
+    }
+
+    LaunchedEffect(toastSeq) {
+        if (toastText != null) {
+            delay(2000L)
+            toastText = null
+        }
+    }
 
     val activeTitle = remember(state.sessions, state.activeSessionId) {
         state.sessions.firstOrNull { it.id == state.activeSessionId }?.title ?: "新会话"
@@ -167,9 +188,21 @@ private fun SilkAgentRoot(
     val canHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && state.settings.enableFrostedGlass
     val backdropBlur by animateDpAsState(
         targetValue = if (showSettings && canHardwareBlur) 14.dp else 0.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = tween(
+            durationMillis = if (motionEnabled) SilkMotion.scaledMs(180) else 1,
+            easing = SilkMotion.SheetInEasing,
+        ),
         label = "settingsBackdropBlur",
     )
+
+    val overviewStats = remember(state.sessions.size, state.tasks, state.telemetry.estimatedTokens, apiConfigured) {
+        SettingsOverviewStats(
+            totalSessions = state.sessions.size,
+            activeTasksCount = state.tasks.count { !it.done },
+            recentTokens = state.telemetry.estimatedTokens,
+            isConnected = apiConfigured,
+        )
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(palette.canvas)) {
         BoxWithConstraints(
@@ -181,7 +214,11 @@ private fun SilkAgentRoot(
 
             if (isWide) {
                 Row(modifier = Modifier.fillMaxSize()) {
-                    AnimatedVisibility(visible = desktopSidebarOpen) {
+                    AnimatedVisibility(
+                        visible = desktopSidebarOpen,
+                        enter = SilkMotion.drawerEnter(motionEnabled),
+                        exit = SilkMotion.drawerExit(motionEnabled),
+                    ) {
                         Row(modifier = Modifier.fillMaxHeight()) {
                             SidebarPanel(
                                 sessions = state.sessions,
@@ -224,6 +261,7 @@ private fun SilkAgentRoot(
                         onCyclePermission = onCyclePermission,
                         onQuickSelectModel = onQuickSelectModel,
                         onDismissBanner = onDismissBanner,
+                        onToast = ::showToast,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                 }
@@ -288,25 +326,47 @@ private fun SilkAgentRoot(
                         onCyclePermission = onCyclePermission,
                         onQuickSelectModel = onQuickSelectModel,
                         onDismissBanner = onDismissBanner,
+                        onToast = ::showToast,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
         }
 
-        AnimatedVisibility(
+        // Settings center with exact MO wide/narrow enter/exit choreography
+        SettingsOverlay(
             visible = showSettings,
-            enter = fadeIn() + scaleIn(
-                initialScale = 0.96f,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-            ),
-            exit = fadeOut() + scaleOut(targetScale = 0.97f),
+            settings = state.settings,
+            stats = overviewStats,
+            onUpdateSettings = onUpdateSettings,
+            onToast = ::showToast,
+            onDismiss = { showSettings = false },
+        )
+
+        // Floating MO POP-spring Toast
+        AnimatedVisibility(
+            visible = toastText != null,
+            enter = SilkMotion.toastEnter(motionEnabled),
+            exit = SilkMotion.toastExit(motionEnabled),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 28.dp),
         ) {
-            SettingsOverlay(
-                settings = state.settings,
-                onSave = onSaveSettings,
-                onDismiss = { showSettings = false },
-            )
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = palette.settingsCard,
+                border = BorderStroke(1.dp, palette.settingsCardBorder),
+                shadowElevation = 12.dp,
+            ) {
+                Text(
+                    text = toastText.orEmpty(),
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                )
+            }
         }
     }
 }
@@ -330,12 +390,15 @@ private fun ChatWorkspacePane(
     onCyclePermission: () -> Unit,
     onQuickSelectModel: (String) -> Unit,
     onDismissBanner: () -> Unit,
+    onToast: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSilkPalette.current
+    val motionEnabled = LocalSilkMotionEnabled.current
     val providerName = remember(state.settings.provider.presetId) {
         ProviderPresets.byId(state.settings.provider.presetId).name
     }
+    var prevTabOrdinal by remember { mutableIntStateOf(state.activeTab.ordinal) }
 
     Column(
         modifier = modifier
@@ -395,6 +458,7 @@ private fun ChatWorkspacePane(
                         shape = RoundedCornerShape(999.dp),
                         color = palette.surfaceHover,
                         border = BorderStroke(0.5.dp, palette.glassBorder),
+                        modifier = Modifier.moPressScale(),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -449,9 +513,17 @@ private fun ChatWorkspacePane(
         ) {
             for (tab in WorkspaceViewTab.entries) {
                 val active = state.activeTab == tab
+                val barWidth by animateDpAsState(
+                    targetValue = if (active) 28.dp else 0.dp,
+                    animationSpec = SilkMotion.springTween(SilkMotion.SpringPreset.SNAP),
+                    label = "tabUnderline_${tab.name}",
+                )
                 Column(
                     modifier = Modifier
-                        .clickable { onSelectTab(tab) }
+                        .clickable {
+                            prevTabOrdinal = state.activeTab.ordinal
+                            onSelectTab(tab)
+                        }
                         .padding(top = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -464,10 +536,10 @@ private fun ChatWorkspacePane(
                     Spacer(modifier = Modifier.height(6.dp))
                     Box(
                         modifier = Modifier
-                            .width(28.dp)
+                            .width(barWidth)
                             .height(2.dp)
                             .clip(RoundedCornerShape(1.dp))
-                            .background(if (active) palette.accent else Color.Transparent),
+                            .background(palette.accent),
                     )
                 }
             }
@@ -475,84 +547,113 @@ private fun ChatWorkspacePane(
         HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
 
         val banner = state.bannerMessage
-        if (banner != null) {
-            Surface(
-                onClick = {
-                    onDismissBanner()
-                    onOpenSettings()
-                },
-                shape = RoundedCornerShape(10.dp),
-                color = palette.accentSoft,
-                border = BorderStroke(0.5.dp, palette.glassBorder),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    text = banner,
-                    color = palette.accent,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                )
+        AnimatedVisibility(
+            visible = banner != null,
+            enter = SilkMotion.popEnter(motionEnabled),
+            exit = SilkMotion.popExit(motionEnabled),
+        ) {
+            if (banner != null) {
+                Surface(
+                    onClick = {
+                        onDismissBanner()
+                        onOpenSettings()
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.accentSoft,
+                    border = BorderStroke(0.5.dp, palette.glassBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = banner,
+                        color = palette.accent,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    )
+                }
             }
         }
 
-        when (state.activeTab) {
-            WorkspaceViewTab.CHAT -> {
-                SilkChatList(
-                    messages = state.messages,
-                    modelName = state.settings.provider.model,
-                    showMinimapRail = isWide,
-                    onStarterClick = onSend,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+        // Directional MO soft-spring pane transitions across workspace tabs
+        AnimatedContent(
+            targetState = state.activeTab,
+            transitionSpec = {
+                SilkMotion.paneContentTransform(
+                    enabled = motionEnabled,
+                    forward = targetState.ordinal >= prevTabOrdinal,
                 )
+            },
+            label = "workspaceTabContent",
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) { tab ->
+            when (tab) {
+                WorkspaceViewTab.CHAT -> {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        SilkChatList(
+                            messages = state.messages,
+                            modelName = state.settings.provider.model,
+                            chatLayoutStyle = state.settings.chatLayoutStyle,
+                            showMinimapRail = isWide,
+                            onStarterClick = onSend,
+                            onToast = onToast,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
 
-                FloatingTaskDock(
-                    tasks = state.tasks,
-                    onToggleTask = onToggleTask,
-                    onOpenTasksTab = { onSelectTab(WorkspaceViewTab.TASKS) },
-                )
+                        FloatingTaskDock(
+                            tasks = state.tasks,
+                            onToggleTask = onToggleTask,
+                            onOpenTasksTab = {
+                                prevTabOrdinal = state.activeTab.ordinal
+                                onSelectTab(WorkspaceViewTab.TASKS)
+                            },
+                        )
 
-                SilkComposer(
-                    isStreaming = state.isStreaming,
-                    modelBadge = state.settings.provider.model,
-                    presetId = state.settings.provider.presetId,
-                    permissionMode = state.settings.permissionMode,
-                    telemetry = state.telemetry,
-                    onSend = onSend,
-                    onStop = onStop,
-                    onCyclePermission = onCyclePermission,
-                    onQuickSelectModel = onQuickSelectModel,
-                    onOpenSettings = onOpenSettings,
-                    onOpenTasks = { onSelectTab(WorkspaceViewTab.TASKS) },
-                )
-            }
+                        SilkComposer(
+                            isStreaming = state.isStreaming,
+                            modelBadge = state.settings.provider.model,
+                            presetId = state.settings.provider.presetId,
+                            permissionMode = state.settings.permissionMode,
+                            telemetry = state.telemetry,
+                            onSend = onSend,
+                            onStop = onStop,
+                            onCyclePermission = onCyclePermission,
+                            onQuickSelectModel = onQuickSelectModel,
+                            onOpenSettings = onOpenSettings,
+                            onOpenTasks = {
+                                prevTabOrdinal = state.activeTab.ordinal
+                                onSelectTab(WorkspaceViewTab.TASKS)
+                            },
+                        )
+                    }
+                }
 
-            WorkspaceViewTab.TRAJECTORY -> {
-                TrajectoryView(
-                    messages = state.messages,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
-            }
+                WorkspaceViewTab.TRAJECTORY -> {
+                    TrajectoryView(
+                        messages = state.messages,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
 
-            WorkspaceViewTab.CONTEXT -> {
-                ContextInsightView(
-                    messages = state.messages,
-                    systemPrompt = state.settings.provider.systemPrompt,
-                    telemetry = state.telemetry,
-                    contextWindow = state.settings.contextWindowTokens,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
-            }
+                WorkspaceViewTab.CONTEXT -> {
+                    ContextInsightView(
+                        messages = state.messages,
+                        systemPrompt = state.settings.provider.systemPrompt,
+                        telemetry = state.telemetry,
+                        contextWindow = state.settings.contextWindowTokens,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
 
-            WorkspaceViewTab.TASKS -> {
-                TaskBoardView(
-                    tasks = state.tasks,
-                    onAddTask = onAddTask,
-                    onToggleTask = onToggleTask,
-                    onDeleteTask = onDeleteTask,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
+                WorkspaceViewTab.TASKS -> {
+                    TaskBoardView(
+                        tasks = state.tasks,
+                        onAddTask = onAddTask,
+                        onToggleTask = onToggleTask,
+                        onDeleteTask = onDeleteTask,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
     }
