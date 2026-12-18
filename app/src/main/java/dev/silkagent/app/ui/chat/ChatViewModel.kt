@@ -24,6 +24,7 @@ import dev.silkagent.app.core.model.ChatMessage
 import dev.silkagent.app.core.model.ChatSession
 import dev.silkagent.app.core.model.MemoryNote
 import dev.silkagent.app.core.model.MessageRole
+import dev.silkagent.app.core.model.ModelCatalogHelper
 import dev.silkagent.app.core.model.PendingToolApproval
 import dev.silkagent.app.core.model.PluginIds
 import dev.silkagent.app.core.model.ProviderConfig
@@ -334,7 +335,45 @@ class ChatViewModel(
     }
 
     fun selectQuickModel(modelId: String) {
-        updateSettings { it.copy(provider = it.provider.copy(model = modelId)) }
+        val clean = modelId.trim()
+        if (clean.isEmpty()) return
+        updateSettings { prev ->
+            val nextModels = ModelCatalogHelper.cleanModelList(prev.provider.models + clean)
+            val nextProvider = prev.provider.copy(model = clean, models = nextModels)
+            val nextChannels = if (prev.activeChannelId.isNotBlank()) {
+                prev.savedChannels.map { ch ->
+                    if (ch.id == prev.activeChannelId) {
+                        ch.copy(config = ch.config.copy(model = clean, models = ModelCatalogHelper.cleanModelList(ch.config.models + clean)))
+                    } else ch
+                }
+            } else prev.savedChannels
+            prev.copy(provider = nextProvider, savedChannels = nextChannels)
+        }
+    }
+
+    fun selectModelFromGroup(channelId: String, config: ProviderConfig, modelId: String) {
+        val clean = modelId.trim()
+        if (clean.isEmpty()) return
+        updateSettings { prev ->
+            val nextModels = ModelCatalogHelper.cleanModelList(config.models + clean)
+            val nextProvider = config.copy(
+                model = clean,
+                models = nextModels,
+                systemPrompt = config.systemPrompt.ifBlank { prev.provider.systemPrompt },
+            )
+            val nextChannels = if (channelId.isNotBlank()) {
+                prev.savedChannels.map { ch ->
+                    if (ch.id == channelId) {
+                        ch.copy(config = ch.config.copy(model = clean, models = nextModels))
+                    } else ch
+                }
+            } else prev.savedChannels
+            prev.copy(
+                activeChannelId = channelId,
+                provider = nextProvider,
+                savedChannels = nextChannels,
+            )
+        }
     }
 
     fun refreshPrivilegeStatus() {
@@ -405,19 +444,11 @@ class ChatViewModel(
     }
 
     suspend fun probeProviderConnection(config: ProviderConfig): ConnectionProbeResult {
-        val res = transport.testConnection(config)
-        if (res.discoveredModels.isNotEmpty()) {
-            updateSettings { it.copy(discoveredModels = res.discoveredModels) }
-        }
-        return res
+        return transport.testConnection(config)
     }
 
     suspend fun fetchProviderModels(config: ProviderConfig): Result<List<String>> {
-        val res = transport.fetchModels(config)
-        res.onSuccess { list ->
-            updateSettings { it.copy(discoveredModels = list) }
-        }
-        return res
+        return transport.fetchModels(config)
     }
 
     suspend fun loadMarketCatalog(forceRefresh: Boolean = false): MarketCatalogState {
@@ -616,9 +647,17 @@ class ChatViewModel(
 
         val settings = uiState.value.settings
         val provider = buildEffectiveProvider(settings)
-        val isLocal = provider.baseUrl.contains("127.0.0.1") || provider.baseUrl.contains("localhost")
+        if (provider.baseUrl.isBlank()) {
+            bannerMessage.value = "请先点击这里或右下角模型按钮，添加服务商并填写接口地址"
+            return
+        }
+        val isLocal = ModelCatalogHelper.isLocalUrl(provider.baseUrl)
         if (provider.apiKey.isBlank() && !isLocal) {
-            bannerMessage.value = "请先点击这里或右下角模型名，配置中转站 / 反重力 / Codex 的 API Key"
+            bannerMessage.value = "请先点击这里或右下角模型按钮，填写服务商 API Key"
+            return
+        }
+        if (provider.model.isBlank()) {
+            bannerMessage.value = "请先获取模型列表或手动添加一个模型后再开始对话"
             return
         }
 

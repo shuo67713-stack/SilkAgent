@@ -18,6 +18,7 @@ import dev.silkagent.app.core.model.CustomThemePack
 import dev.silkagent.app.core.model.DefaultBotPresets
 import dev.silkagent.app.core.model.MarketIndexSource
 import dev.silkagent.app.core.model.MemoryNote
+import dev.silkagent.app.core.model.ModelCatalogHelper
 import dev.silkagent.app.core.model.MotionMode
 import dev.silkagent.app.core.model.PluginIds
 import dev.silkagent.app.core.model.PrivilegeMode
@@ -43,14 +44,17 @@ class SettingsStore(private val context: Context) {
 
     private object Keys {
         val PRESET_ID = stringPreferencesKey("provider_preset_id")
+        val DISPLAY_NAME = stringPreferencesKey("provider_display_name")
         val PROTOCOL = stringPreferencesKey("provider_protocol")
         val BASE_URL = stringPreferencesKey("provider_base_url")
         val CUSTOM_PATH = stringPreferencesKey("provider_custom_path")
         val CUSTOM_HEADERS = stringPreferencesKey("provider_custom_headers")
         val API_KEY = stringPreferencesKey("provider_api_key")
         val MODEL = stringPreferencesKey("provider_model")
+        val PROVIDER_MODELS_JSON = stringPreferencesKey("provider_models_json")
         val SYSTEM_PROMPT = stringPreferencesKey("provider_system_prompt")
         val TEMPERATURE = floatPreferencesKey("provider_temperature")
+        val ACTIVE_CHANNEL_ID = stringPreferencesKey("active_channel_id")
         val SAVED_CHANNELS_JSON = stringPreferencesKey("saved_channels_json")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACTIVE_THEME_ID = stringPreferencesKey("active_theme_id")
@@ -84,14 +88,17 @@ class SettingsStore(private val context: Context) {
         context.silkDataStore.edit { prefs ->
             val next = transform(decode(prefs))
             prefs[Keys.PRESET_ID] = next.provider.presetId
+            prefs[Keys.DISPLAY_NAME] = next.provider.displayName.trim()
             prefs[Keys.PROTOCOL] = next.provider.protocol.name
             prefs[Keys.BASE_URL] = next.provider.baseUrl.trim()
             prefs[Keys.CUSTOM_PATH] = next.provider.customPath.trim()
             prefs[Keys.CUSTOM_HEADERS] = next.provider.customHeaders
             prefs[Keys.API_KEY] = next.provider.apiKey.trim()
             prefs[Keys.MODEL] = next.provider.model.trim()
+            prefs[Keys.PROVIDER_MODELS_JSON] = json.encodeToString(ModelCatalogHelper.cleanModelList(next.provider.models))
             prefs[Keys.SYSTEM_PROMPT] = next.provider.systemPrompt
             prefs[Keys.TEMPERATURE] = next.provider.temperature.coerceIn(0f, 2f)
+            prefs[Keys.ACTIVE_CHANNEL_ID] = next.activeChannelId
             prefs[Keys.SAVED_CHANNELS_JSON] = json.encodeToString(next.savedChannels)
             prefs[Keys.THEME_MODE] = next.themeMode.name
             prefs[Keys.ACTIVE_THEME_ID] = next.activeThemeId
@@ -119,7 +126,7 @@ class SettingsStore(private val context: Context) {
     }
 
     private fun decode(prefs: Preferences): AppSettings {
-        val presetId = prefs[Keys.PRESET_ID] ?: ProviderPresets.deepSeek.id
+        val presetId = prefs[Keys.PRESET_ID] ?: ProviderPresets.customRelay.id
         val preset = ProviderPresets.byId(presetId)
         val protocol = prefs[Keys.PROTOCOL]
             ?.let { runCatching { ProviderProtocol.valueOf(it) }.getOrNull() }
@@ -181,20 +188,38 @@ class SettingsStore(private val context: Context) {
         val discoveredModels = prefs[Keys.DISCOVERED_MODELS_JSON]
             ?.let { raw -> runCatching { json.decodeFromString<List<String>>(raw) }.getOrNull() }
             ?: emptyList()
+        val storedBaseUrl = prefs[Keys.BASE_URL] ?: ""
+        val storedApiKey = prefs[Keys.API_KEY] ?: ""
+        val storedModel = prefs[Keys.MODEL] ?: ""
+        val storedProviderModels = prefs[Keys.PROVIDER_MODELS_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<List<String>>(raw) }.getOrNull() }
+            ?: if (storedBaseUrl.isNotBlank() && (storedApiKey.isNotBlank() || ModelCatalogHelper.isLocalUrl(storedBaseUrl))) {
+                ModelCatalogHelper.cleanModelList(
+                    buildList {
+                        if (storedModel.isNotBlank()) add(storedModel)
+                        addAll(discoveredModels)
+                    }
+                )
+            } else {
+                emptyList()
+            }
 
         return AppSettings(
             provider = ProviderConfig(
                 presetId = presetId,
+                displayName = prefs[Keys.DISPLAY_NAME] ?: "",
                 protocol = protocol,
-                baseUrl = prefs[Keys.BASE_URL] ?: preset.defaultBaseUrl,
+                baseUrl = storedBaseUrl,
                 customPath = prefs[Keys.CUSTOM_PATH] ?: "",
                 customHeaders = prefs[Keys.CUSTOM_HEADERS] ?: "",
-                apiKey = prefs[Keys.API_KEY] ?: "",
-                model = prefs[Keys.MODEL] ?: preset.defaultModel,
+                apiKey = storedApiKey,
+                model = storedModel,
+                models = storedProviderModels,
                 systemPrompt = prefs[Keys.SYSTEM_PROMPT]
                     ?: "你是 SilkAgent，一个高效、精准、善于拆解任务的原生中文 AI 助手。",
                 temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
             ),
+            activeChannelId = prefs[Keys.ACTIVE_CHANNEL_ID] ?: "",
             savedChannels = savedChannels,
             themeMode = themeMode,
             activeThemeId = prefs[Keys.ACTIVE_THEME_ID] ?: "auto",

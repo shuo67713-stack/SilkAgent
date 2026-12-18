@@ -79,9 +79,9 @@ import dev.silkagent.app.core.model.AppSettings
 import dev.silkagent.app.core.model.AttachmentLoader
 import dev.silkagent.app.core.model.ChatAttachment
 import dev.silkagent.app.core.model.ChatSession
+import dev.silkagent.app.core.model.ModelCatalogHelper
 import dev.silkagent.app.core.model.PluginIds
 import dev.silkagent.app.core.model.ProviderConfig
-import dev.silkagent.app.core.model.ProviderPresets
 import dev.silkagent.app.core.model.SessionTaskItem
 import dev.silkagent.app.core.model.SshHostConfig
 import dev.silkagent.app.core.model.WorkspaceViewTab
@@ -173,7 +173,7 @@ class MainActivity : ComponentActivity() {
                         onToggleTask = vm::toggleTask,
                         onDeleteTask = vm::deleteTask,
                         onCyclePermission = vm::cyclePermissionMode,
-                        onQuickSelectModel = vm::selectQuickModel,
+                        onSelectModelFromGroup = vm::selectModelFromGroup,
                         onDismissBanner = vm::dismissBanner,
                         onUpdateSettings = vm::updateSettings,
                         onTestConnection = vm::probeProviderConnection,
@@ -225,7 +225,7 @@ private fun SilkAgentRoot(
     onToggleTask: (SessionTaskItem) -> Unit,
     onDeleteTask: (String) -> Unit,
     onCyclePermission: () -> Unit,
-    onQuickSelectModel: (String) -> Unit,
+    onSelectModelFromGroup: (String, ProviderConfig, String) -> Unit,
     onDismissBanner: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onTestConnection: suspend (ProviderConfig) -> ConnectionProbeResult,
@@ -302,9 +302,12 @@ private fun SilkAgentRoot(
     val activeTitle = remember(state.sessions, state.activeSessionId) {
         state.sessions.firstOrNull { it.id == state.activeSessionId }?.title ?: "新会话"
     }
-    val apiConfigured = state.settings.provider.apiKey.isNotBlank() ||
-        state.settings.provider.baseUrl.contains("127.0.0.1") ||
-        state.settings.provider.baseUrl.contains("localhost")
+    val apiConfigured = remember(state.settings.provider) {
+        ModelCatalogHelper.isConfigured(state.settings.provider)
+    }
+    val activeProviderLabel = remember(state.settings) {
+        ModelCatalogHelper.activeProviderLabel(state.settings)
+    }
 
     if (showRenameDialog && state.activeSessionId != null) {
         AlertDialog(
@@ -415,7 +418,7 @@ private fun SilkAgentRoot(
                                 activeTab = state.activeTab,
                                 enabledPlugins = state.settings.enabledPlugins,
                                 isStreaming = state.isStreaming,
-                                providerPresetId = state.settings.provider.presetId,
+                                providerLabel = activeProviderLabel,
                                 apiKeyConfigured = apiConfigured,
                                 searchQuery = state.searchQuery,
                                 onSearchChange = onSearchChange,
@@ -424,10 +427,10 @@ private fun SilkAgentRoot(
                                 onSelectTab = onSelectTab,
                                 onTogglePin = onTogglePin,
                                 onDeleteSession = onDeleteSession,
-                                onOpenSettings = { openSettingsAt(SettingsSection.OVERVIEW) },
+                                onOpenSettings = { openSettingsAt(SettingsSection.MODELS) },
                                 onOpenMarketplace = { openSettingsAt(SettingsSection.MARKETPLACE) },
                                 onCollapseSidebar = { desktopSidebarOpen = false },
-                                modifier = Modifier.width(276.dp),
+                                modifier = Modifier.width(252.dp),
                             )
                             VerticalDivider(color = palette.divider, thickness = 0.5.dp)
                         }
@@ -457,7 +460,7 @@ private fun SilkAgentRoot(
                         onToggleTask = onToggleTask,
                         onDeleteTask = onDeleteTask,
                         onCyclePermission = onCyclePermission,
-                        onQuickSelectModel = onQuickSelectModel,
+                        onSelectModelFromGroup = onSelectModelFromGroup,
                         onDismissBanner = onDismissBanner,
                         onUpdateSettings = onUpdateSettings,
                         onRefreshDevice = onRefreshDevice,
@@ -517,7 +520,7 @@ private fun SilkAgentRoot(
                         onToggleTask = onToggleTask,
                         onDeleteTask = onDeleteTask,
                         onCyclePermission = onCyclePermission,
-                        onQuickSelectModel = onQuickSelectModel,
+                        onSelectModelFromGroup = onSelectModelFromGroup,
                         onDismissBanner = onDismissBanner,
                         onUpdateSettings = onUpdateSettings,
                         onRefreshDevice = onRefreshDevice,
@@ -585,7 +588,7 @@ private fun SilkAgentRoot(
                                     activeTab = state.activeTab,
                                     enabledPlugins = state.settings.enabledPlugins,
                                     isStreaming = state.isStreaming,
-                                    providerPresetId = state.settings.provider.presetId,
+                                    providerLabel = activeProviderLabel,
                                     apiKeyConfigured = apiConfigured,
                                     searchQuery = state.searchQuery,
                                     onSearchChange = onSearchChange,
@@ -605,7 +608,7 @@ private fun SilkAgentRoot(
                                     onDeleteSession = onDeleteSession,
                                     onOpenSettings = {
                                         mobileDrawerOpen = false
-                                        openSettingsAt(SettingsSection.OVERVIEW)
+                                        openSettingsAt(SettingsSection.MODELS)
                                     },
                                     onOpenMarketplace = {
                                         mobileDrawerOpen = false
@@ -701,7 +704,7 @@ private fun ChatWorkspacePane(
     onToggleTask: (SessionTaskItem) -> Unit,
     onDeleteTask: (String) -> Unit,
     onCyclePermission: () -> Unit,
-    onQuickSelectModel: (String) -> Unit,
+    onSelectModelFromGroup: (String, ProviderConfig, String) -> Unit,
     onDismissBanner: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onRefreshDevice: () -> Unit,
@@ -715,8 +718,11 @@ private fun ChatWorkspacePane(
 ) {
     val palette = LocalSilkPalette.current
     val motionEnabled = LocalSilkMotionEnabled.current
-    val providerName = remember(state.settings.provider.presetId) {
-        ProviderPresets.byId(state.settings.provider.presetId).name
+    val providerName = remember(state.settings) {
+        ModelCatalogHelper.activeProviderLabel(state.settings)
+    }
+    val modelGroups = remember(state.settings) {
+        ModelCatalogHelper.buildModelGroups(state.settings)
     }
     var prevTabOrdinal by remember { mutableIntStateOf(state.activeTab.ordinal) }
 
@@ -730,7 +736,7 @@ private fun ChatWorkspacePane(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .padding(horizontal = 20.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -740,19 +746,19 @@ private fun ChatWorkspacePane(
                 modifier = Modifier.weight(1f),
             ) {
                 if (showMenuButton) {
-                    IconButton(onClick = onToggleMenu, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = onToggleMenu, modifier = Modifier.size(30.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.Menu,
                             contentDescription = "打开侧边栏",
                             tint = palette.textPrimary,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(19.dp),
                         )
                     }
                 }
                 Text(
                     text = title,
                     color = palette.textPrimary,
-                    fontSize = 14.5.sp,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -767,9 +773,9 @@ private fun ChatWorkspacePane(
                     Text(
                         text = state.settings.permissionMode.label,
                         color = palette.textSecondary,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(7.dp))
                             .clickable(onClick = onCyclePermission)
                             .padding(horizontal = 6.dp, vertical = 3.dp),
                     )
@@ -787,14 +793,15 @@ private fun ChatWorkspacePane(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
+                                    .size(6.5.dp)
                                     .clip(CircleShape)
                                     .background(if (apiConfigured) palette.success else palette.warning),
                             )
+                            val modelPart = state.settings.provider.model.ifBlank { "未选模型" }
                             Text(
-                                text = "$providerName · ${state.settings.provider.model}",
+                                text = "$providerName · $modelPart",
                                 color = palette.textPrimary,
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -804,20 +811,20 @@ private fun ChatWorkspacePane(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onNewChat, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = onNewChat, modifier = Modifier.size(30.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
                         contentDescription = "新建会话",
                         tint = palette.textSecondary,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(19.dp),
                     )
                 }
-                IconButton(onClick = onOpenOverview, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = onOpenOverview, modifier = Modifier.size(30.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
                         contentDescription = "打开设置",
                         tint = palette.textSecondary,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                 }
             }
@@ -827,14 +834,14 @@ private fun ChatWorkspacePane(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(22.dp),
+                .padding(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             for (tab in state.visibleTabs) {
                 val active = state.activeTab == tab
                 val barWidth by animateDpAsState(
-                    targetValue = if (active) 28.dp else 0.dp,
+                    targetValue = if (active) 24.dp else 0.dp,
                     animationSpec = SilkMotion.springTween(SilkMotion.SpringPreset.SNAP),
                     label = "tabUnderline_${tab.name}",
                 )
@@ -844,13 +851,13 @@ private fun ChatWorkspacePane(
                             prevTabOrdinal = state.activeTab.ordinal
                             onSelectTab(tab)
                         }
-                        .padding(top = 4.dp),
+                        .padding(top = 3.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
                         text = tab.label,
                         color = if (active) palette.accent else palette.textSecondary,
-                        fontSize = 13.5.sp,
+                        fontSize = 12.5.sp,
                         fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
@@ -940,8 +947,7 @@ private fun ChatWorkspacePane(
                         SilkComposer(
                             isStreaming = state.isStreaming,
                             modelBadge = state.settings.provider.model,
-                            presetId = state.settings.provider.presetId,
-                            discoveredModels = state.settings.discoveredModels,
+                            modelGroups = modelGroups,
                             pendingAttachments = state.pendingAttachments,
                             permissionMode = state.settings.permissionMode,
                             telemetry = state.telemetry,
@@ -951,7 +957,7 @@ private fun ChatWorkspacePane(
                             onPickFile = onPickFile,
                             onRemoveAttachment = onRemoveAttachment,
                             onCyclePermission = onCyclePermission,
-                            onQuickSelectModel = onQuickSelectModel,
+                            onSelectModelFromGroup = onSelectModelFromGroup,
                             onOpenSettings = onOpenSettings,
                             onOpenMarketplace = onOpenMarketplace,
                             onOpenTasks = {

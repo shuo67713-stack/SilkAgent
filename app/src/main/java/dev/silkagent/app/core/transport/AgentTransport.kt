@@ -246,11 +246,18 @@ object SsePayloadParser {
     fun parseModelsList(body: String): List<String> {
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return emptyList()
         val arr = (root["data"] as? JsonArray) ?: (root["models"] as? JsonArray) ?: return emptyList()
-        return arr.mapNotNull { elem ->
-            val obj = elem as? JsonObject ?: return@mapNotNull null
-            obj["id"]?.jsonPrimitive?.contentOrNull
-                ?: obj["name"]?.jsonPrimitive?.contentOrNull
-        }.distinct().sorted()
+        val seen = LinkedHashMap<String, String>()
+        for (elem in arr) {
+            val obj = elem as? JsonObject ?: continue
+            val raw = (obj["id"]?.jsonPrimitive?.contentOrNull
+                ?: obj["name"]?.jsonPrimitive?.contentOrNull)?.trim().orEmpty()
+            if (raw.isEmpty()) continue
+            val key = raw.lowercase()
+            if (!seen.containsKey(key)) {
+                seen[key] = raw
+            }
+        }
+        return seen.values.sortedWith(String.CASE_INSENSITIVE_ORDER)
     }
 }
 
@@ -580,6 +587,12 @@ class TransportRegistry(
         latestAttachments: List<ChatAttachment>,
         toolsJson: JsonArray?,
     ): Flow<StreamChunk> {
+        if (config.baseUrl.isBlank()) {
+            return flow { throw IOException("请先在模型设置中填写接口地址") }
+        }
+        if (config.model.isBlank()) {
+            return flow { throw IOException("请先获取或添加至少一个模型后再对话") }
+        }
         return when (config.protocol) {
             ProviderProtocol.OPENAI_COMPATIBLE -> openAi.streamChat(config, history, latestAttachments, toolsJson)
             ProviderProtocol.OPENAI_RESPONSES -> responses.streamChat(config, history, latestAttachments)
@@ -590,6 +603,9 @@ class TransportRegistry(
 
     override suspend fun fetchModels(config: ProviderConfig): Result<List<String>> = withContext(Dispatchers.IO) {
         runCatching {
+            if (config.baseUrl.isBlank()) {
+                throw IOException("请先填写接口地址")
+            }
             val url = EndpointResolver.resolveModelsEndpoint(config.baseUrl)
             val req = Request.Builder()
                 .url(url)
@@ -619,6 +635,14 @@ class TransportRegistry(
     }
 
     override suspend fun testConnection(config: ProviderConfig): ConnectionProbeResult = withContext(Dispatchers.IO) {
+        if (config.baseUrl.isBlank()) {
+            return@withContext ConnectionProbeResult(
+                ok = false,
+                latencyMs = 0L,
+                statusCode = 0,
+                message = "请先填写接口地址",
+            )
+        }
         val startMs = System.currentTimeMillis()
         try {
             val url = EndpointResolver.resolveModelsEndpoint(config.baseUrl)

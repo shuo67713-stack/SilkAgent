@@ -60,23 +60,23 @@ fun SilkMarkdownView(
     val blocks = remember(markdown) { SilkMarkdownParser.parseBlocks(markdown) }
 
     SelectionContainer(modifier = modifier) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             for (block in blocks) {
                 when (block) {
                     is MarkdownBlock.Heading -> {
                         val size = when (block.level) {
-                            1 -> 20.sp
-                            2 -> 17.5.sp
-                            3 -> 16.sp
-                            else -> 15.sp
+                            1 -> 17.5.sp
+                            2 -> 15.5.sp
+                            3 -> 14.5.sp
+                            else -> 13.5.sp
                         }
                         Text(
                             text = rememberInlineAnnotated(block.text, palette),
                             color = palette.textPrimary,
                             fontSize = size,
-                            lineHeight = size * 1.4f,
+                            lineHeight = size * 1.45f,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(top = 4.dp),
+                            modifier = Modifier.padding(top = 6.dp),
                         )
                     }
 
@@ -84,8 +84,9 @@ fun SilkMarkdownView(
                         Text(
                             text = rememberInlineAnnotated(block.text, palette),
                             color = palette.textPrimary,
-                            fontSize = 15.sp,
-                            lineHeight = 25.sp,
+                            fontSize = 13.5.sp,
+                            lineHeight = 23.sp,
+                            letterSpacing = 0.1.sp,
                         )
                     }
 
@@ -99,12 +100,12 @@ fun SilkMarkdownView(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(palette.thinkingBg)
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                .padding(horizontal = 13.dp, vertical = 10.dp),
                         ) {
                             Box(
                                 modifier = Modifier
                                     .width(3.dp)
-                                    .height(20.dp)
+                                    .height(18.dp)
                                     .clip(RoundedCornerShape(2.dp))
                                     .background(palette.accent),
                             )
@@ -112,28 +113,32 @@ fun SilkMarkdownView(
                             Text(
                                 text = rememberInlineAnnotated(block.text, palette),
                                 color = palette.textSecondary,
-                                fontSize = 14.sp,
-                                lineHeight = 22.sp,
+                                fontSize = 13.sp,
+                                lineHeight = 21.sp,
                             )
                         }
                     }
 
                     is MarkdownBlock.BulletList -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(
+                            modifier = Modifier.padding(start = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             for (item in block.items) {
                                 Row(modifier = Modifier.fillMaxWidth()) {
                                     Text(
                                         text = "•",
-                                        color = palette.textSecondary,
-                                        fontSize = 15.sp,
-                                        lineHeight = 24.sp,
-                                        modifier = Modifier.padding(end = 9.dp),
+                                        color = palette.textMuted,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 23.sp,
+                                        modifier = Modifier.padding(end = 10.dp),
                                     )
                                     Text(
                                         text = rememberInlineAnnotated(item, palette),
                                         color = palette.textPrimary,
-                                        fontSize = 15.sp,
-                                        lineHeight = 24.sp,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 23.sp,
+                                        letterSpacing = 0.1.sp,
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -142,22 +147,26 @@ fun SilkMarkdownView(
                     }
 
                     is MarkdownBlock.OrderedList -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(
+                            modifier = Modifier.padding(start = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             for ((num, item) in block.items) {
                                 Row(modifier = Modifier.fillMaxWidth()) {
                                     Text(
                                         text = "$num.",
                                         color = palette.textSecondary,
-                                        fontSize = 14.5.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
-                                        lineHeight = 24.sp,
-                                        modifier = Modifier.padding(end = 8.dp),
+                                        lineHeight = 23.sp,
+                                        modifier = Modifier.padding(end = 9.dp),
                                     )
                                     Text(
                                         text = rememberInlineAnnotated(item, palette),
                                         color = palette.textPrimary,
-                                        fontSize = 15.sp,
-                                        lineHeight = 24.sp,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 23.sp,
+                                        letterSpacing = 0.1.sp,
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -167,7 +176,7 @@ fun SilkMarkdownView(
 
                     MarkdownBlock.Divider -> {
                         HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 4.dp),
+                            modifier = Modifier.padding(vertical = 6.dp),
                             color = palette.divider,
                         )
                     }
@@ -211,7 +220,7 @@ private fun CodeBlockCard(
                 Text(
                     text = language.ifBlank { "code" },
                     color = palette.textSecondary,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Medium,
                 )
@@ -234,14 +243,14 @@ private fun CodeBlockCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(12.dp),
+                    .padding(14.dp),
             ) {
                 Text(
                     text = code,
                     color = palette.textPrimary,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
+                    fontSize = 12.sp,
+                    lineHeight = 19.sp,
                 )
             }
         }
@@ -270,7 +279,7 @@ private fun rememberInlineAnnotated(
                 is InlineToken.Code -> withStyle(
                     SpanStyle(
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         background = palette.inlineCodeBg,
                         color = palette.textPrimary,
                     )

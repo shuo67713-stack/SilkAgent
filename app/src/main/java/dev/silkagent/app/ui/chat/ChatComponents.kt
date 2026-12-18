@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +30,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -50,13 +53,16 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -89,8 +95,10 @@ import dev.silkagent.app.core.model.ChatAttachment
 import dev.silkagent.app.core.model.ChatLayoutStyle
 import dev.silkagent.app.core.model.ChatMessage
 import dev.silkagent.app.core.model.MessageRole
+import dev.silkagent.app.core.model.ModelCatalogHelper
 import dev.silkagent.app.core.model.PendingToolApproval
-import dev.silkagent.app.core.model.ProviderPresets
+import dev.silkagent.app.core.model.ProviderConfig
+import dev.silkagent.app.core.model.ProviderModelGroup
 import dev.silkagent.app.core.model.SessionTaskItem
 import dev.silkagent.app.core.model.SessionTelemetry
 import dev.silkagent.app.core.model.ToolCallItem
@@ -170,12 +178,12 @@ fun SilkChatList(
                     .widthIn(max = 820.dp)
                     .fillMaxWidth(),
                 contentPadding = PaddingValues(
-                    start = 22.dp,
-                    end = if (showMinimapRail) 36.dp else 22.dp,
-                    top = 14.dp,
-                    bottom = 20.dp,
+                    start = 26.dp,
+                    end = if (showMinimapRail) 42.dp else 26.dp,
+                    top = 18.dp,
+                    bottom = 26.dp,
                 ),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
                 items(
                     items = messages,
@@ -326,21 +334,21 @@ private fun EmptyHeroView(
                 imageVector = Icons.Rounded.AutoAwesome,
                 contentDescription = null,
                 tint = palette.accent,
-                modifier = Modifier.size(28.dp),
+                modifier = Modifier.size(24.dp),
             )
             Text(
                 text = "SilkAgent",
                 color = palette.textPrimary,
-                fontSize = 26.sp,
+                fontSize = 22.sp,
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.4).sp,
+                letterSpacing = (-0.3).sp,
             )
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "120Hz 原生 AI 工作台 · 当前模型 $modelName",
+            text = if (modelName.isNotBlank()) "120Hz 原生 AI 工作台 · $modelName" else "120Hz 原生 AI 工作台 · 请先配置服务商与模型",
             color = palette.textSecondary,
-            fontSize = 13.sp,
+            fontSize = 12.5.sp,
         )
         Spacer(modifier = Modifier.height(24.dp))
         Column(
@@ -350,7 +358,7 @@ private fun EmptyHeroView(
             starters.forEachIndexed { idx, prompt ->
                 Surface(
                     onClick = { onStarterClick(prompt) },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(11.dp),
                     color = palette.surfaceGlass,
                     border = BorderStroke(0.5.dp, palette.glassBorder),
                     modifier = Modifier
@@ -361,10 +369,10 @@ private fun EmptyHeroView(
                     Text(
                         text = prompt,
                         color = palette.textPrimary,
-                        fontSize = 13.5.sp,
+                        fontSize = 12.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     )
                 }
             }
@@ -397,9 +405,9 @@ private fun ChatMessageRow(
         ) {
             Surface(
                 shape = RoundedCornerShape(
-                    topStart = 16.dp,
-                    topEnd = 16.dp,
-                    bottomStart = 16.dp,
+                    topStart = 14.dp,
+                    topEnd = 14.dp,
+                    bottomStart = 14.dp,
                     bottomEnd = 4.dp,
                 ),
                 color = palette.userBubble,
@@ -409,9 +417,9 @@ private fun ChatMessageRow(
                 Text(
                     text = message.content,
                     color = palette.userBubbleText,
-                    fontSize = 15.sp,
-                    lineHeight = 23.sp,
-                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
+                    fontSize = 13.5.sp,
+                    lineHeight = 21.sp,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                 )
             }
             Row(
@@ -445,7 +453,7 @@ private fun ChatMessageRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .moRiseIn(key = message.id, offsetDp = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // Signature workstation status header: "已完成，用时 1分45秒 v" / "思考中..."
             if (message.reasoning.isNotBlank() || message.totalDurationMs > 0L || message.isStreaming) {
@@ -591,15 +599,15 @@ private fun ThinkingStatusHeader(
                     text = label,
                     style = TextStyle(
                         brush = shimmerBrush,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                     ),
                 )
             } else {
                 Text(
                     text = label,
-                    color = palette.textSecondary,
-                    fontSize = 13.sp,
+                    color = palette.textMuted,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Normal,
                 )
             }
@@ -627,9 +635,9 @@ private fun ThinkingStatusHeader(
                 Text(
                     text = reasoning,
                     color = palette.textSecondary,
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     lineHeight = 20.sp,
-                    modifier = Modifier.padding(12.dp),
+                    modifier = Modifier.padding(13.dp),
                 )
             }
         }
@@ -913,8 +921,7 @@ fun ToolApprovalDock(
 fun SilkComposer(
     isStreaming: Boolean,
     modelBadge: String,
-    presetId: String,
-    discoveredModels: List<String> = emptyList(),
+    modelGroups: List<ProviderModelGroup>,
     pendingAttachments: List<ChatAttachment> = emptyList(),
     permissionMode: AgentPermissionMode,
     telemetry: SessionTelemetry,
@@ -924,7 +931,7 @@ fun SilkComposer(
     onPickFile: () -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
     onCyclePermission: () -> Unit,
-    onQuickSelectModel: (String) -> Unit,
+    onSelectModelFromGroup: (channelId: String, config: ProviderConfig, modelId: String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenMarketplace: () -> Unit,
     onOpenTasks: () -> Unit,
@@ -941,11 +948,9 @@ fun SilkComposer(
         }
     }
     var showModelMenu by remember { mutableStateOf(false) }
+    var modelSearchQuery by remember { mutableStateOf("") }
     var showPlusMenu by remember { mutableStateOf(false) }
-    val preset = remember(presetId) { ProviderPresets.byId(presetId) }
-    val quickModels = remember(preset, discoveredModels) {
-        (discoveredModels + preset.suggestedModels).distinct().take(12)
-    }
+    val totalModels = remember(modelGroups) { modelGroups.sumOf { it.models.size } }
     val slashCommands = remember {
         listOf(
             "/find-plugin " to "AI 检索 16,000+ 社区插件与主题",
@@ -960,7 +965,7 @@ fun SilkComposer(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 6.dp),
+            .padding(horizontal = 20.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // Smart Slash Command Palette (MO POP spring)
@@ -1052,29 +1057,29 @@ fun SilkComposer(
         }
 
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             color = palette.surfaceGlass,
             border = BorderStroke(0.8.dp, palette.glassBorder),
             modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp)) {
                 BasicTextField(
                     state = textFieldState,
                     textStyle = TextStyle(
                         color = palette.textPrimary,
-                        fontSize = 15.sp,
-                        lineHeight = 23.sp,
+                        fontSize = 13.5.sp,
+                        lineHeight = 21.sp,
                     ),
                     cursorBrush = SolidColor(palette.accent),
                     lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 6),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
                     decorator = TextFieldDecorator { innerTextField ->
                         Box(modifier = Modifier.fillMaxWidth()) {
                             if (textFieldState.text.isEmpty()) {
                                 Text(
                                     text = "输入消息，或用 /task 记任务、/shell 跑命令、/mem 存记忆",
                                     color = palette.textMuted,
-                                    fontSize = 14.sp,
+                                    fontSize = 13.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1084,14 +1089,14 @@ fun SilkComposer(
                     },
                 )
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    // Left control group: + button, permission pill, task shortcut
+                    // Left control group: + button, permission pill
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1101,14 +1106,14 @@ fun SilkComposer(
                                 onClick = { showPlusMenu = true },
                                 shape = CircleShape,
                                 color = palette.surfaceHover,
-                                modifier = Modifier.size(30.dp),
+                                modifier = Modifier.size(28.dp),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Rounded.Add,
                                         contentDescription = "快捷指令",
                                         tint = palette.textSecondary,
-                                        modifier = Modifier.size(17.dp),
+                                        modifier = Modifier.size(16.dp),
                                     )
                                 }
                             }
@@ -1118,37 +1123,37 @@ fun SilkComposer(
                                 containerColor = palette.settingsCard,
                             ) {
                                 DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp)) },
-                                    text = { Text("添加图片（识图）", color = palette.textPrimary) },
+                                    leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp)) },
+                                    text = { Text("添加图片（识图）", color = palette.textPrimary, fontSize = 12.5.sp) },
                                     onClick = {
                                         showPlusMenu = false
                                         onPickImage()
                                     },
                                 )
                                 DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp)) },
-                                    text = { Text("添加代码 / 文本文件", color = palette.textPrimary) },
+                                    leadingIcon = { Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp)) },
+                                    text = { Text("添加代码 / 文本文件", color = palette.textPrimary, fontSize = 12.5.sp) },
                                     onClick = {
                                         showPlusMenu = false
                                         onPickFile()
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("插件市场", color = palette.textPrimary) },
+                                    text = { Text("插件市场", color = palette.textPrimary, fontSize = 12.5.sp) },
                                     onClick = {
                                         showPlusMenu = false
                                         onOpenMarketplace()
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("任务清单", color = palette.textPrimary) },
+                                    text = { Text("任务清单", color = palette.textPrimary, fontSize = 12.5.sp) },
                                     onClick = {
                                         showPlusMenu = false
                                         onOpenTasks()
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("模型与服务商配置", color = palette.textPrimary) },
+                                    text = { Text("模型与服务商配置", color = palette.textPrimary, fontSize = 12.5.sp) },
                                     onClick = {
                                         showPlusMenu = false
                                         onOpenSettings()
@@ -1169,23 +1174,23 @@ fun SilkComposer(
                                 imageVector = Icons.Rounded.Shield,
                                 contentDescription = null,
                                 tint = palette.textSecondary,
-                                modifier = Modifier.size(14.dp),
+                                modifier = Modifier.size(13.5.dp),
                             )
                             Text(
                                 text = permissionMode.label,
                                 color = palette.textSecondary,
-                                fontSize = 12.5.sp,
+                                fontSize = 12.sp,
                             )
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowDown,
                                 contentDescription = null,
                                 tint = palette.textMuted,
-                                modifier = Modifier.size(14.dp),
+                                modifier = Modifier.size(13.5.dp),
                             )
                         }
                     }
 
-                    // Right control group: model switcher + send/stop circular button
+                    // Right control group: intuitive provider-grouped model switcher + send/stop button
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1194,53 +1199,243 @@ fun SilkComposer(
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { showModelMenu = true }
+                                    .clickable {
+                                        modelSearchQuery = ""
+                                        showModelMenu = true
+                                    }
                                     .padding(horizontal = 8.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    text = modelBadge,
-                                    color = palette.textSecondary,
-                                    fontSize = 12.5.sp,
+                                    text = modelBadge.ifBlank { "选择模型" },
+                                    color = if (modelBadge.isBlank()) palette.textMuted else palette.textSecondary,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 180.dp),
                                 )
                                 Icon(
                                     imageVector = Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = "切换模型",
                                     tint = palette.textMuted,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(14.dp),
                                 )
                             }
                             DropdownMenu(
                                 expanded = showModelMenu,
                                 onDismissRequest = { showModelMenu = false },
                                 containerColor = palette.settingsCard,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(0.8.dp, palette.settingsCardBorder),
                             ) {
-                                for (suggested in quickModels) {
-                                    DropdownMenuItem(
-                                        text = {
+                                Column(
+                                    modifier = Modifier
+                                        .widthIn(min = 264.dp, max = 320.dp)
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                ) {
+                                    if (totalModels >= 8) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = palette.canvas,
+                                            border = BorderStroke(0.6.dp, palette.settingsCardBorder),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                                .height(32.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(13.dp))
+                                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                                    if (modelSearchQuery.isEmpty()) {
+                                                        Text("筛选模型…", color = palette.textMuted, fontSize = 11.5.sp)
+                                                    }
+                                                    BasicTextField(
+                                                        value = modelSearchQuery,
+                                                        onValueChange = { modelSearchQuery = it },
+                                                        singleLine = true,
+                                                        textStyle = TextStyle(color = palette.textPrimary, fontSize = 12.sp),
+                                                        cursorBrush = SolidColor(palette.accent),
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    val q = modelSearchQuery.trim().lowercase(Locale.ROOT)
+                                    val filteredGroups = modelGroups.mapNotNull { g ->
+                                        val ms = if (q.isEmpty()) g.models else g.models.filter {
+                                            it.lowercase(Locale.ROOT).contains(q) || g.providerName.lowercase(Locale.ROOT).contains(q)
+                                        }
+                                        if (ms.isEmpty()) null else g.copy(models = ms)
+                                    }
+
+                                    if (filteredGroups.isEmpty()) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 14.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
                                             Text(
-                                                text = suggested,
-                                                color = if (suggested == modelBadge) palette.accent else palette.textPrimary,
-                                                fontWeight = if (suggested == modelBadge) FontWeight.SemiBold else FontWeight.Normal,
+                                                text = if (totalModels == 0) "尚未添加可用模型" else "未找到匹配模型",
+                                                color = palette.textSecondary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
                                             )
-                                        },
-                                        onClick = {
-                                            showModelMenu = false
-                                            onQuickSelectModel(suggested)
-                                        },
+                                            if (totalModels == 0) {
+                                                Text(
+                                                    text = "点击下方「管理服务商与模型」获取或添加",
+                                                    color = palette.textMuted,
+                                                    fontSize = 11.sp,
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 320.dp)
+                                                .verticalScroll(rememberScrollState()),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            filteredGroups.forEachIndexed { gIdx, group ->
+                                                if (gIdx > 0) {
+                                                    HorizontalDivider(
+                                                        color = palette.divider,
+                                                        thickness = 0.5.dp,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                                    )
+                                                }
+                                                // Provider group header
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(5.5.dp)
+                                                                .clip(CircleShape)
+                                                                .background(if (group.isConfigured) palette.success else palette.warning),
+                                                        )
+                                                        Text(
+                                                            text = group.providerName,
+                                                            color = palette.textMuted,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = "${group.models.size}",
+                                                        color = palette.textMuted,
+                                                        fontSize = 10.5.sp,
+                                                    )
+                                                }
+
+                                                for (m in group.models) {
+                                                    val isActiveModel = group.isActiveProvider && m == modelBadge
+                                                    val isReasoning = ModelCatalogHelper.isReasoningModel(m)
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(7.dp))
+                                                            .background(if (isActiveModel) palette.accentSoft else Color.Transparent)
+                                                            .clickable {
+                                                                showModelMenu = false
+                                                                onSelectModelFromGroup(group.channelId, group.config, m)
+                                                            }
+                                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                    ) {
+                                                        Text(
+                                                            text = m,
+                                                            color = if (isActiveModel) palette.accent else palette.textPrimary,
+                                                            fontSize = 12.5.sp,
+                                                            fontWeight = if (isActiveModel) FontWeight.SemiBold else FontWeight.Normal,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f),
+                                                        )
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                        ) {
+                                                            if (isReasoning) {
+                                                                Surface(
+                                                                    shape = RoundedCornerShape(4.dp),
+                                                                    color = palette.settingsChipBg,
+                                                                ) {
+                                                                    Text(
+                                                                        text = "推理",
+                                                                        color = palette.textMuted,
+                                                                        fontSize = 10.sp,
+                                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                                    )
+                                                                }
+                                                            }
+                                                            if (isActiveModel) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.Check,
+                                                                    contentDescription = "当前模型",
+                                                                    tint = palette.accent,
+                                                                    modifier = Modifier.size(14.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalDivider(
+                                        color = palette.divider,
+                                        thickness = 0.5.dp,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 5.dp),
                                     )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .clickable {
+                                                showModelMenu = false
+                                                onOpenSettings()
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Tune,
+                                            contentDescription = null,
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = "管理服务商与模型…",
+                                            color = palette.accent,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
                                 }
-                                DropdownMenuItem(
-                                    text = { Text("全部模型与中转站设置…", color = palette.accent) },
-                                    onClick = {
-                                        showModelMenu = false
-                                        onOpenSettings()
-                                    },
-                                )
                             }
                         }
 
@@ -1249,14 +1444,14 @@ fun SilkComposer(
                                 onClick = onStop,
                                 shape = CircleShape,
                                 color = palette.danger,
-                                modifier = Modifier.size(34.dp).moPressScale(),
+                                modifier = Modifier.size(31.dp).moPressScale(),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Rounded.Stop,
                                         contentDescription = "停止生成",
                                         tint = Color.White,
-                                        modifier = Modifier.size(17.dp),
+                                        modifier = Modifier.size(16.dp),
                                     )
                                 }
                             }
@@ -1272,14 +1467,14 @@ fun SilkComposer(
                                 enabled = hasText,
                                 shape = CircleShape,
                                 color = if (hasText) palette.accent else palette.accent.copy(alpha = 0.35f),
-                                modifier = Modifier.size(34.dp).moPressScale(),
+                                modifier = Modifier.size(31.dp).moPressScale(),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Rounded.ArrowUpward,
                                         contentDescription = "发送",
                                         tint = Color.White.copy(alpha = if (hasText) 1f else 0.7f),
-                                        modifier = Modifier.size(18.dp),
+                                        modifier = Modifier.size(16.dp),
                                     )
                                 }
                             }
@@ -1290,11 +1485,11 @@ fun SilkComposer(
         }
 
         // Workstation bottom telemetry strip (turns, speed, tokens, context %)
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(7.dp))
         Row(
             modifier = Modifier.widthIn(max = 800.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1304,7 +1499,7 @@ fun SilkComposer(
                     imageVector = Icons.Rounded.Speed,
                     contentDescription = null,
                     tint = palette.textMuted,
-                    modifier = Modifier.size(13.dp),
+                    modifier = Modifier.size(12.dp),
                 )
                 val speedPart = if (telemetry.tokensPerSec > 0f) {
                     " · ${String.format(Locale.US, "%.0f", telemetry.tokensPerSec)} Token/s"
@@ -1312,7 +1507,7 @@ fun SilkComposer(
                 Text(
                     text = "${telemetry.turns} 轮 ${telemetry.steps} 步$speedPart",
                     color = palette.textMuted,
-                    fontSize = 11.5.sp,
+                    fontSize = 11.sp,
                 )
             }
 
@@ -1324,19 +1519,19 @@ fun SilkComposer(
                     imageVector = Icons.Rounded.Storage,
                     contentDescription = null,
                     tint = palette.textMuted,
-                    modifier = Modifier.size(13.dp),
+                    modifier = Modifier.size(12.dp),
                 )
                 Text(
                     text = "${formatTokenCount(telemetry.estimatedTokens)} Token",
                     color = palette.textMuted,
-                    fontSize = 11.5.sp,
+                    fontSize = 11.sp,
                 )
             }
 
             Text(
                 text = "上下文 ${telemetry.contextUsagePercent}%",
                 color = palette.textMuted,
-                fontSize = 11.5.sp,
+                fontSize = 11.sp,
             )
         }
     }

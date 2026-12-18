@@ -4,10 +4,10 @@ import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 enum class ProviderProtocol(val displayName: String) {
-    OPENAI_COMPATIBLE("中转站 / OpenAI 兼容"),
-    OPENAI_RESPONSES("Codex / Responses 协议"),
-    ANTHROPIC("Claude 协议"),
-    ANTIGRAVITY_GATEWAY("反重力 (Antigravity) 网关"),
+    OPENAI_COMPATIBLE("OpenAI Chat Completions"),
+    OPENAI_RESPONSES("OpenAI Responses (Codex)"),
+    ANTHROPIC("Anthropic Messages"),
+    ANTIGRAVITY_GATEWAY("Antigravity 网关"),
 }
 
 enum class ThemeMode(val label: String) {
@@ -93,8 +93,8 @@ object DefaultBotPresets {
     val chief = AgentBotPreset(
         id = "bot_chief",
         name = "总控助手",
-        model = "deepseek-reasoner",
-        presetId = "deepseek",
+        model = "",
+        presetId = "relay",
         systemPrompt = "你是 SilkAgent 总控助手，擅长架构设计、深度推理与多步骤任务编排，始终使用简洁清晰的中文回复。",
         avatarColorHex = 0xFF6E8BFF,
         avatarIcon = "whale",
@@ -104,8 +104,8 @@ object DefaultBotPresets {
     val silkCode = AgentBotPreset(
         id = "bot_silkcode",
         name = "代码搭档",
-        model = "gpt-5-codex",
-        presetId = "codex",
+        model = "",
+        presetId = "relay",
         systemPrompt = "你是代码搭档，专注高质量工程代码、排错分析与性能优化，回答直接可落地。",
         avatarColorHex = 0xFFEF476F,
         avatarIcon = "flower",
@@ -120,94 +120,96 @@ data class ProviderPreset(
     val id: String,
     val name: String,
     val protocol: ProviderProtocol,
-    val defaultBaseUrl: String,
-    val defaultModel: String,
-    val suggestedModels: List<String>,
+    val defaultBaseUrl: String = "",
+    val defaultModel: String = "",
+    val suggestedModels: List<String> = emptyList(),
     val requiredPluginId: String? = null,
     val defaultPath: String = "",
 )
 
 object ProviderPresets {
+    val customRelay = ProviderPreset(
+        id = "relay",
+        name = "自定义服务商",
+        protocol = ProviderProtocol.OPENAI_COMPATIBLE,
+        defaultBaseUrl = "",
+        defaultModel = "",
+        suggestedModels = emptyList(),
+        requiredPluginId = PluginIds.RELAY_HUB,
+    )
+
     val deepSeek = ProviderPreset(
         id = "deepseek",
         name = "DeepSeek",
         protocol = ProviderProtocol.OPENAI_COMPATIBLE,
-        defaultBaseUrl = "https://api.deepseek.com/v1",
-        defaultModel = "deepseek-reasoner",
-        suggestedModels = listOf("deepseek-reasoner", "deepseek-chat"),
-    )
-
-    val customRelay = ProviderPreset(
-        id = "relay",
-        name = "通用中转站",
-        protocol = ProviderProtocol.OPENAI_COMPATIBLE,
-        defaultBaseUrl = "https://api.openai.com/v1",
-        defaultModel = "gpt-4o",
-        suggestedModels = listOf("gpt-4o", "claude-sonnet-4-20250514", "gemini-2.5-pro", "deepseek-r1"),
-        requiredPluginId = PluginIds.RELAY_HUB,
+        defaultBaseUrl = "",
+        defaultModel = "",
+        suggestedModels = emptyList(),
     )
 
     val codex = ProviderPreset(
         id = "codex",
-        name = "Codex 引擎",
+        name = "OpenAI Responses",
         protocol = ProviderProtocol.OPENAI_RESPONSES,
-        defaultBaseUrl = "https://api.openai.com/v1",
-        defaultModel = "gpt-5-codex",
-        suggestedModels = listOf("gpt-5-codex", "codex-mini-latest", "o4-mini", "gpt-4.1"),
+        defaultBaseUrl = "",
+        defaultModel = "",
+        suggestedModels = emptyList(),
         requiredPluginId = PluginIds.ENGINE_CODEX,
         defaultPath = "/responses",
     )
 
-    val antigravity = ProviderPreset(
-        id = "antigravity",
-        name = "反重力引擎",
-        protocol = ProviderProtocol.ANTIGRAVITY_GATEWAY,
-        defaultBaseUrl = "http://127.0.0.1:8787/v1",
-        defaultModel = "gemini-2.5-pro",
-        suggestedModels = listOf("gemini-2.5-pro", "gemini-2.5-flash", "claude-sonnet-4-5", "gpt-5-codex"),
-        requiredPluginId = PluginIds.ENGINE_ANTIGRAVITY,
-    )
-
     val anthropic = ProviderPreset(
         id = "anthropic",
-        name = "Claude 官方",
+        name = "Anthropic Claude",
         protocol = ProviderProtocol.ANTHROPIC,
-        defaultBaseUrl = "https://api.anthropic.com/v1",
-        defaultModel = "claude-sonnet-4-20250514",
-        suggestedModels = listOf("claude-sonnet-4-20250514", "claude-3-7-sonnet-latest"),
+        defaultBaseUrl = "",
+        defaultModel = "",
+        suggestedModels = emptyList(),
+    )
+
+    val antigravity = ProviderPreset(
+        id = "antigravity",
+        name = "Antigravity 网关",
+        protocol = ProviderProtocol.ANTIGRAVITY_GATEWAY,
+        defaultBaseUrl = "",
+        defaultModel = "",
+        suggestedModels = emptyList(),
+        requiredPluginId = PluginIds.ENGINE_ANTIGRAVITY,
     )
 
     val localEngine = ProviderPreset(
         id = "local",
         name = "本地引擎",
         protocol = ProviderProtocol.OPENAI_COMPATIBLE,
-        defaultBaseUrl = "http://127.0.0.1:11434/v1",
-        defaultModel = "qwen2.5:14b",
-        suggestedModels = listOf("qwen2.5:14b", "deepseek-r1:14b", "llama3.3"),
+        defaultBaseUrl = "",
+        defaultModel = "",
+        suggestedModels = emptyList(),
     )
 
     val all: List<ProviderPreset> = listOf(
-        deepSeek,
         customRelay,
+        deepSeek,
         codex,
-        antigravity,
         anthropic,
+        antigravity,
         localEngine,
     )
 
-    fun byId(id: String): ProviderPreset = all.firstOrNull { it.id == id } ?: deepSeek
+    fun byId(id: String): ProviderPreset = all.firstOrNull { it.id == id } ?: customRelay
 }
 
 @Immutable
 @Serializable
 data class ProviderConfig(
-    val presetId: String = ProviderPresets.deepSeek.id,
+    val presetId: String = ProviderPresets.customRelay.id,
+    val displayName: String = "",
     val protocol: ProviderProtocol = ProviderProtocol.OPENAI_COMPATIBLE,
-    val baseUrl: String = ProviderPresets.deepSeek.defaultBaseUrl,
+    val baseUrl: String = "",
     val customPath: String = "",
     val customHeaders: String = "",
     val apiKey: String = "",
-    val model: String = ProviderPresets.deepSeek.defaultModel,
+    val model: String = "",
+    val models: List<String> = emptyList(),
     val systemPrompt: String = "你是 SilkAgent，一个高效、精准、善于拆解任务的原生中文 AI 助手。",
     val temperature: Float = 0.7f,
 )
@@ -219,6 +221,152 @@ data class SavedChannelProfile(
     val name: String,
     val config: ProviderConfig,
 )
+
+@Immutable
+data class ProviderModelGroup(
+    val channelId: String,
+    val providerName: String,
+    val protocol: ProviderProtocol,
+    val isConfigured: Boolean,
+    val isActiveProvider: Boolean,
+    val models: List<String>,
+    val config: ProviderConfig,
+)
+
+object ModelCatalogHelper {
+    fun cleanModelList(raw: List<String>): List<String> {
+        val seen = LinkedHashMap<String, String>()
+        for (entry in raw) {
+            val trimmed = entry.trim()
+            if (trimmed.isEmpty()) continue
+            val key = trimmed.lowercase()
+            if (!seen.containsKey(key)) {
+                seen[key] = trimmed
+            }
+        }
+        return seen.values.sortedWith(String.CASE_INSENSITIVE_ORDER)
+    }
+
+    fun isLocalUrl(url: String): Boolean {
+        val lower = url.trim().lowercase()
+        return lower.contains("127.0.0.1") || lower.contains("localhost") || lower.contains("10.0.2.2")
+    }
+
+    fun isConfigured(config: ProviderConfig): Boolean {
+        if (config.baseUrl.isBlank()) return false
+        return config.apiKey.isNotBlank() || isLocalUrl(config.baseUrl)
+    }
+
+    fun hostLabel(baseUrl: String): String {
+        val trimmed = baseUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        return trimmed
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore('/')
+            .trim()
+    }
+
+    fun activeProviderLabel(settings: AppSettings): String {
+        if (settings.activeChannelId.isNotBlank()) {
+            settings.savedChannels.firstOrNull { it.id == settings.activeChannelId }?.name
+                ?.takeIf { it.isNotBlank() }
+                ?.let { return it }
+        }
+        settings.savedChannels.firstOrNull {
+            it.config.baseUrl.equals(settings.provider.baseUrl, ignoreCase = true) &&
+                it.config.protocol == settings.provider.protocol &&
+                settings.provider.baseUrl.isNotBlank()
+        }?.name?.takeIf { it.isNotBlank() }?.let { return it }
+
+        if (settings.provider.displayName.isNotBlank()) return settings.provider.displayName
+        val host = hostLabel(settings.provider.baseUrl)
+        if (host.isNotBlank()) return host
+        return "未配置服务商"
+    }
+
+    fun isReasoningModel(modelId: String): Boolean {
+        val lower = modelId.lowercase()
+        return lower.contains("reasoner") ||
+            lower.contains("thinking") ||
+            lower.contains("-r1") ||
+            lower.endsWith("r1") ||
+            lower.contains("qwq") ||
+            lower.startsWith("o1") ||
+            lower.startsWith("o3") ||
+            lower.startsWith("o4")
+    }
+
+    fun modelsForConfig(config: ProviderConfig): List<String> {
+        val combined = buildList {
+            addAll(config.models)
+            if (config.model.isNotBlank()) add(config.model)
+        }
+        return cleanModelList(combined)
+    }
+
+    fun buildModelGroups(settings: AppSettings): List<ProviderModelGroup> {
+        val groups = mutableListOf<ProviderModelGroup>()
+        var matchedActive = false
+
+        for (ch in settings.savedChannels) {
+            val isActive = (settings.activeChannelId.isNotBlank() && ch.id == settings.activeChannelId) ||
+                (settings.activeChannelId.isBlank() &&
+                    settings.provider.baseUrl.isNotBlank() &&
+                    ch.config.baseUrl.equals(settings.provider.baseUrl, ignoreCase = true) &&
+                    ch.config.protocol == settings.provider.protocol)
+            if (isActive) matchedActive = true
+
+            val mergedConfig = if (isActive) {
+                ch.config.copy(
+                    models = cleanModelList(ch.config.models + settings.provider.models),
+                    model = settings.provider.model.ifBlank { ch.config.model },
+                )
+            } else {
+                ch.config
+            }
+            val models = modelsForConfig(mergedConfig)
+            if (models.isNotEmpty() || isConfigured(mergedConfig)) {
+                groups += ProviderModelGroup(
+                    channelId = ch.id,
+                    providerName = ch.name.ifBlank { hostLabel(mergedConfig.baseUrl).ifBlank { "自定义服务商" } },
+                    protocol = mergedConfig.protocol,
+                    isConfigured = isConfigured(mergedConfig),
+                    isActiveProvider = isActive,
+                    models = models,
+                    config = mergedConfig,
+                )
+            }
+        }
+
+        if (!matchedActive) {
+            val activeModels = modelsForConfig(settings.provider)
+            if (activeModels.isNotEmpty() || isConfigured(settings.provider)) {
+                val label = settings.provider.displayName
+                    .ifBlank { hostLabel(settings.provider.baseUrl) }
+                    .ifBlank { "当前服务商" }
+                groups.add(
+                    0,
+                    ProviderModelGroup(
+                        channelId = "",
+                        providerName = label,
+                        protocol = settings.provider.protocol,
+                        isConfigured = isConfigured(settings.provider),
+                        isActiveProvider = true,
+                        models = activeModels,
+                        config = settings.provider,
+                    )
+                )
+            }
+        }
+
+        return groups.sortedByDescending { it.isActiveProvider }
+    }
+
+    fun totalConfiguredModelCount(settings: AppSettings): Int {
+        return buildModelGroups(settings).sumOf { it.models.size }
+    }
+}
 
 @Immutable
 @Serializable
@@ -297,6 +445,7 @@ data class MemoryNote(
 @Immutable
 data class AppSettings(
     val provider: ProviderConfig = ProviderConfig(),
+    val activeChannelId: String = "",
     val savedChannels: List<SavedChannelProfile> = emptyList(),
     val themeMode: ThemeMode = ThemeMode.DARK,
     val activeThemeId: String = "auto",
