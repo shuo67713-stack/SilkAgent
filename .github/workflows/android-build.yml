@@ -34,6 +34,14 @@ jobs:
       - name: Run JVM Unit Tests
         run: gradle testDebugUnitTest --stacktrace
 
+      - name: Upload Test Results on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SilkAgent-test-results
+          path: app/build/test-results/testDebugUnitTest/
+          retention-days: 7
+
       - name: Build Debug & Release APKs
         run: gradle assembleDebug assembleRelease --stacktrace
 
