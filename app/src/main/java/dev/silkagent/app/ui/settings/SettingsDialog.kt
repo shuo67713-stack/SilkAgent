@@ -2169,7 +2169,7 @@ private fun EngineQuickConnectSection(
             EngineQuickItem("Codex 官方 / Responses API", "codex", ProviderProtocol.OPENAI_RESPONSES, "https://api.openai.com/v1", "/responses", "gpt-5-codex", "云端 API"),
             EngineQuickItem("通用 OpenAI 中转站", "relay", ProviderProtocol.OPENAI_COMPATIBLE, "https://api.openai.com/v1", "/chat/completions", "gpt-4o", "API 中转"),
             EngineQuickItem("DeepSeek 官方 / 中转", "deepseek", ProviderProtocol.OPENAI_COMPATIBLE, "https://api.deepseek.com/v1", "/chat/completions", "deepseek-chat", "云端 API"),
-            EngineQuickItem("Anthropic Claude API", "anthropic", ProviderProtocol.ANTHROPIC_MESSAGES, "https://api.anthropic.com", "/v1/messages", "claude-3-7-sonnet-latest", "云端 API"),
+            EngineQuickItem("Anthropic Claude API", "anthropic", ProviderProtocol.ANTHROPIC, "https://api.anthropic.com", "/v1/messages", "claude-3-7-sonnet-latest", "云端 API"),
         )
     }
 
