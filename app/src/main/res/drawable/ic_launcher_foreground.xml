@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Silk wave ribbon motif -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M28,62 C36,40 52,32 76,36 C68,46 56,50 48,60 C42,68 35,72 28,62 Z" />
+    <path
+        android:fillColor="#818CF8"
+        android:pathData="M34,74 C44,54 62,48 80,50 C72,62 60,72 44,76 C39,77 36,76 34,74 Z" />
+    <path
+        android:fillColor="#E0F2FE"
+        android:pathData="M54,46 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+</vector>
