@@ -57,6 +57,7 @@ object PluginIds {
     const val SSH_WORKSPACE = "plugin.ssh_workspace"
     const val PRIVILEGE_SHELL = "plugin.privilege_shell"
     const val MEMORY_VAULT = "plugin.memory_vault"
+    const val WEB_FETCH = "plugin.web_fetch"
 
     /** Lightweight microkernel default set: Context Insight, SSH, Terminal, Memory stay opt-in via Marketplace! */
     val defaultEnabled: Set<String> = setOf(
@@ -65,6 +66,7 @@ object PluginIds {
         ENGINE_ANTIGRAVITY,
         ENGINE_CODEX,
         KANBAN,
+        WEB_FETCH,
     )
 }
 
@@ -305,6 +307,29 @@ data class ToolCallItem(
     val arguments: String = "",
     val output: String = "",
     val status: String = "done",
+)
+
+enum class AttachmentKind {
+    IMAGE,
+    TEXT_FILE,
+}
+
+@Immutable
+data class ChatAttachment(
+    val id: String,
+    val name: String,
+    val mimeType: String,
+    val kind: AttachmentKind,
+    val data: String, // base64 for IMAGE, utf-8 text excerpt for TEXT_FILE
+    val sizeBytes: Long = 0L,
+)
+
+@Immutable
+data class PendingToolApproval(
+    val callId: String,
+    val toolName: String,
+    val arguments: String,
+    val reason: String,
 )
 
 @Immutable

@@ -148,6 +148,15 @@ object SilkPluginCatalog {
             category = PluginCategory.EFFICIENCY,
             slots = listOf(PluginSlot.WORKSPACE_TAB, PluginSlot.PROMPT_INJECTOR),
         ),
+        SilkPluginManifest(
+            id = PluginIds.WEB_FETCH,
+            name = "网页读取与联网抓取",
+            summary = "赋予智能体直接读取任意网页正文的能力，也支持对话内输入 /fetch 链接 快速总结",
+            version = "1.0.0",
+            author = "SilkAgent 官方",
+            category = PluginCategory.EFFICIENCY,
+            slots = listOf(PluginSlot.AGENT_TOOL),
+        ),
     )
 
     fun allPlugins(customs: List<CustomPluginSpec>): List<SilkPluginManifest> {

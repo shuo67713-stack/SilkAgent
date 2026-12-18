@@ -8,6 +8,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -36,14 +38,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
@@ -77,9 +84,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.silkagent.app.core.model.AgentPermissionMode
+import dev.silkagent.app.core.model.AttachmentKind
+import dev.silkagent.app.core.model.ChatAttachment
 import dev.silkagent.app.core.model.ChatLayoutStyle
 import dev.silkagent.app.core.model.ChatMessage
 import dev.silkagent.app.core.model.MessageRole
+import dev.silkagent.app.core.model.PendingToolApproval
 import dev.silkagent.app.core.model.ProviderPresets
 import dev.silkagent.app.core.model.SessionTaskItem
 import dev.silkagent.app.core.model.SessionTelemetry
@@ -810,7 +820,94 @@ fun FloatingTaskDock(
 }
 
 /**
- * Zero-recomposition 120Hz workstation composer with mode/model pills and live telemetry footer.
+ * In-chat microkernel tool authorization card (appears when AI invokes privileged/gated tools).
+ */
+@Composable
+fun ToolApprovalDock(
+    approval: PendingToolApproval?,
+    onApprove: () -> Unit,
+    onDeny: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalSilkPalette.current
+    val motionEnabled = LocalSilkMotionEnabled.current
+
+    AnimatedVisibility(
+        visible = approval != null,
+        enter = SilkMotion.popEnter(motionEnabled),
+        exit = SilkMotion.popExit(motionEnabled),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
+    ) {
+        if (approval != null) {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.settingsCard,
+                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)),
+                    modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.Security, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "智能体请求调用工具：${approval.toolName}",
+                                color = palette.textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(text = approval.reason, color = palette.textSecondary, fontSize = 12.sp)
+                        if (approval.arguments.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = palette.codeBackground,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = approval.arguments.take(300),
+                                    color = palette.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.padding(10.dp),
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                onClick = onDeny,
+                                shape = RoundedCornerShape(9.dp),
+                                color = palette.settingsChipBg,
+                                modifier = Modifier.moPressScale(),
+                            ) {
+                                Text("拒绝", color = palette.textSecondary, fontSize = 12.5.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                onClick = onApprove,
+                                shape = RoundedCornerShape(9.dp),
+                                color = palette.accent,
+                                modifier = Modifier.moPressScale(),
+                            ) {
+                                Text("允许执行", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Zero-recomposition 120Hz workstation composer with multimodal attachments,
+ * smart slash command popup, mode/model pills and live telemetry footer.
  */
 @Composable
 fun SilkComposer(
@@ -818,10 +915,14 @@ fun SilkComposer(
     modelBadge: String,
     presetId: String,
     discoveredModels: List<String> = emptyList(),
+    pendingAttachments: List<ChatAttachment> = emptyList(),
     permissionMode: AgentPermissionMode,
     telemetry: SessionTelemetry,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
+    onPickImage: () -> Unit = {},
+    onPickFile: () -> Unit = {},
+    onRemoveAttachment: (String) -> Unit = {},
     onCyclePermission: () -> Unit,
     onQuickSelectModel: (String) -> Unit,
     onOpenSettings: () -> Unit,
@@ -830,13 +931,29 @@ fun SilkComposer(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSilkPalette.current
+    val motionEnabled = LocalSilkMotionEnabled.current
     val textFieldState = rememberTextFieldState()
-    val hasText by remember { derivedStateOf { textFieldState.text.isNotBlank() } }
+    val hasText by remember { derivedStateOf { textFieldState.text.isNotBlank() || pendingAttachments.isNotEmpty() } }
+    val slashMode by remember {
+        derivedStateOf {
+            val s = textFieldState.text.toString()
+            s.startsWith("/") && !s.contains(" ") && s.length <= 10
+        }
+    }
     var showModelMenu by remember { mutableStateOf(false) }
     var showPlusMenu by remember { mutableStateOf(false) }
     val preset = remember(presetId) { ProviderPresets.byId(presetId) }
     val quickModels = remember(preset, discoveredModels) {
         (discoveredModels + preset.suggestedModels).distinct().take(12)
+    }
+    val slashCommands = remember {
+        listOf(
+            "/task " to "添加任务到看板",
+            "/shell " to "执行 Root/Shizuku 终端命令",
+            "/fetch " to "读取并总结网页正文",
+            "/mem " to "写入本地长期记忆",
+            "/new" to "开启全新对话",
+        )
     }
 
     Column(
@@ -845,6 +962,94 @@ fun SilkComposer(
             .padding(horizontal = 18.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        // Smart Slash Command Palette (MO POP spring)
+        AnimatedVisibility(
+            visible = slashMode,
+            enter = SilkMotion.popEnter(motionEnabled),
+            exit = SilkMotion.popExit(motionEnabled),
+            modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(bottom = 6.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = palette.settingsCard,
+                border = BorderStroke(1.dp, palette.settingsCardBorder),
+                shadowElevation = 8.dp,
+            ) {
+                Column(modifier = Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val typed = textFieldState.text.toString()
+                    for ((cmd, desc) in slashCommands.filter { it.first.startsWith(typed) }) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    textFieldState.edit {
+                                        replace(0, length, cmd)
+                                    }
+                                    if (cmd == "/new") {
+                                        textFieldState.clearText()
+                                        onSend("/new")
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(cmd.trim(), color = palette.accent, fontSize = 13.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium)
+                            Text(desc, color = palette.textSecondary, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Multimodal Attachment Preview Strip
+        if (pendingAttachments.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 800.dp)
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (att in pendingAttachments) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = palette.settingsCard,
+                        border = BorderStroke(1.dp, palette.settingsCardBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (att.kind == AttachmentKind.IMAGE) Icons.Rounded.Image else Icons.Rounded.Description,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = att.name,
+                                color = palette.textPrimary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 140.dp),
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "移除附件",
+                                tint = palette.textMuted,
+                                modifier = Modifier.size(14.dp).clickable { onRemoveAttachment(att.id) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = palette.surfaceGlass,
@@ -912,6 +1117,22 @@ fun SilkComposer(
                                 containerColor = palette.settingsCard,
                             ) {
                                 DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp)) },
+                                    text = { Text("添加图片（识图）", color = palette.textPrimary) },
+                                    onClick = {
+                                        showPlusMenu = false
+                                        onPickImage()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp)) },
+                                    text = { Text("添加代码 / 文本文件", color = palette.textPrimary) },
+                                    onClick = {
+                                        showPlusMenu = false
+                                        onPickFile()
+                                    },
+                                )
+                                DropdownMenuItem(
                                     text = { Text("插件市场", color = palette.textPrimary) },
                                     onClick = {
                                         showPlusMenu = false
@@ -926,7 +1147,7 @@ fun SilkComposer(
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("模型与接口配置", color = palette.textPrimary) },
+                                    text = { Text("模型与服务商配置", color = palette.textPrimary) },
                                     onClick = {
                                         showPlusMenu = false
                                         onOpenSettings()
@@ -1042,7 +1263,7 @@ fun SilkComposer(
                             Surface(
                                 onClick = {
                                     val text = textFieldState.text.toString().trim()
-                                    if (text.isNotEmpty()) {
+                                    if (text.isNotEmpty() || pendingAttachments.isNotEmpty()) {
                                         textFieldState.clearText()
                                         onSend(text)
                                     }

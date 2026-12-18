@@ -3,6 +3,7 @@ package dev.silkagent.app
 import android.app.Application
 import dev.silkagent.app.core.database.ChatRepository
 import dev.silkagent.app.core.database.SilkDatabase
+import dev.silkagent.app.core.kernel.KernelToolBus
 import dev.silkagent.app.core.kernel.SilkMicroKernel
 import dev.silkagent.app.core.privilege.PrivilegeBridge
 import dev.silkagent.app.core.settings.SettingsStore
@@ -16,4 +17,5 @@ class SilkAgentApp : Application() {
     val settingsStore: SettingsStore by lazy { SettingsStore(this) }
     val transport: AgentTransport by lazy { TransportRegistry() }
     val privilegeBridge: PrivilegeBridge by lazy { PrivilegeBridge(this) }
+    val toolBus: KernelToolBus by lazy { KernelToolBus(privilegeBridge) }
 }

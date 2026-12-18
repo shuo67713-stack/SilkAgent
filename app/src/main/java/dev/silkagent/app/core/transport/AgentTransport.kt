@@ -1,6 +1,8 @@
 package dev.silkagent.app.core.transport
 
 import androidx.compose.runtime.Immutable
+import dev.silkagent.app.core.model.AttachmentKind
+import dev.silkagent.app.core.model.ChatAttachment
 import dev.silkagent.app.core.model.ChatMessage
 import dev.silkagent.app.core.model.MessageRole
 import dev.silkagent.app.core.model.ProviderConfig
@@ -45,6 +47,8 @@ interface AgentTransport {
     fun streamChat(
         config: ProviderConfig,
         history: List<ChatMessage>,
+        latestAttachments: List<ChatAttachment> = emptyList(),
+        toolsJson: JsonArray? = null,
     ): Flow<StreamChunk>
 
     suspend fun fetchModels(config: ProviderConfig): Result<List<String>>
@@ -266,12 +270,15 @@ class OpenAiCompatibleTransport(
     fun streamChat(
         config: ProviderConfig,
         history: List<ChatMessage>,
+        latestAttachments: List<ChatAttachment> = emptyList(),
+        toolsJson: JsonArray? = null,
     ): Flow<StreamChunk> = flow {
         val endpoint = EndpointResolver.resolveChatEndpoint(
             baseUrl = config.baseUrl,
             customPath = config.customPath,
             defaultSuffix = "/chat/completions",
         )
+        val lastUserIdx = history.indexOfLast { it.role == MessageRole.USER && !it.isError }
         val messagesJson = buildJsonArray {
             if (config.systemPrompt.isNotBlank()) {
                 add(
@@ -281,19 +288,42 @@ class OpenAiCompatibleTransport(
                     }
                 )
             }
-            for (msg in history) {
-                if (msg.isError || msg.content.isBlank()) continue
+            history.forEachIndexed { idx, msg ->
+                if (msg.isError || msg.content.isBlank()) return@forEachIndexed
                 val role = when (msg.role) {
                     MessageRole.USER -> "user"
                     MessageRole.ASSISTANT -> "assistant"
                     MessageRole.SYSTEM -> "system"
                 }
-                add(
-                    buildJsonObject {
-                        put("role", role)
-                        put("content", msg.content)
-                    }
-                )
+                val images = if (idx == lastUserIdx) latestAttachments.filter { it.kind == AttachmentKind.IMAGE } else emptyList()
+                if (images.isNotEmpty()) {
+                    add(
+                        buildJsonObject {
+                            put("role", role)
+                            put("content", buildJsonArray {
+                                add(buildJsonObject {
+                                    put("type", "text")
+                                    put("text", msg.content)
+                                })
+                                for (img in images) {
+                                    add(buildJsonObject {
+                                        put("type", "image_url")
+                                        put("image_url", buildJsonObject {
+                                            put("url", "data:${img.mimeType};base64,${img.data}")
+                                        })
+                                    })
+                                }
+                            })
+                        }
+                    )
+                } else {
+                    add(
+                        buildJsonObject {
+                            put("role", role)
+                            put("content", msg.content)
+                        }
+                    )
+                }
             }
         }
 
@@ -307,6 +337,10 @@ class OpenAiCompatibleTransport(
                 put("temperature", config.temperature.toDouble())
             }
             put("messages", messagesJson)
+            if (toolsJson != null && toolsJson.isNotEmpty() && !config.model.contains("reasoner", ignoreCase = true)) {
+                put("tools", toolsJson)
+                put("tool_choice", "auto")
+            }
         }
 
         val reqBuilder = Request.Builder()
@@ -356,21 +390,44 @@ class OpenAiResponsesTransport(
     fun streamChat(
         config: ProviderConfig,
         history: List<ChatMessage>,
+        latestAttachments: List<ChatAttachment> = emptyList(),
     ): Flow<StreamChunk> = flow {
         val endpoint = EndpointResolver.resolveChatEndpoint(
             baseUrl = config.baseUrl,
             customPath = config.customPath,
             defaultSuffix = "/responses",
         )
+        val lastUserIdx = history.indexOfLast { it.role == MessageRole.USER && !it.isError }
         val inputArray = buildJsonArray {
-            for (msg in history) {
-                if (msg.isError || msg.content.isBlank() || msg.role == MessageRole.SYSTEM) continue
-                add(
-                    buildJsonObject {
-                        put("role", if (msg.role == MessageRole.USER) "user" else "assistant")
-                        put("content", msg.content)
-                    }
-                )
+            history.forEachIndexed { idx, msg ->
+                if (msg.isError || msg.content.isBlank() || msg.role == MessageRole.SYSTEM) return@forEachIndexed
+                val images = if (idx == lastUserIdx) latestAttachments.filter { it.kind == AttachmentKind.IMAGE } else emptyList()
+                if (images.isNotEmpty()) {
+                    add(
+                        buildJsonObject {
+                            put("role", "user")
+                            put("content", buildJsonArray {
+                                add(buildJsonObject {
+                                    put("type", "input_text")
+                                    put("text", msg.content)
+                                })
+                                for (img in images) {
+                                    add(buildJsonObject {
+                                        put("type", "input_image")
+                                        put("image_url", "data:${img.mimeType};base64,${img.data}")
+                                    })
+                                }
+                            })
+                        }
+                    )
+                } else {
+                    add(
+                        buildJsonObject {
+                            put("role", if (msg.role == MessageRole.USER) "user" else "assistant")
+                            put("content", msg.content)
+                        }
+                    )
+                }
             }
         }
 
@@ -423,21 +480,48 @@ class AnthropicTransport(
     fun streamChat(
         config: ProviderConfig,
         history: List<ChatMessage>,
+        latestAttachments: List<ChatAttachment> = emptyList(),
     ): Flow<StreamChunk> = flow {
         val endpoint = EndpointResolver.resolveChatEndpoint(
             baseUrl = config.baseUrl,
             customPath = config.customPath,
             defaultSuffix = "/messages",
         )
+        val lastUserIdx = history.indexOfLast { it.role == MessageRole.USER && !it.isError }
         val messagesJson = buildJsonArray {
-            for (msg in history) {
-                if (msg.isError || msg.content.isBlank() || msg.role == MessageRole.SYSTEM) continue
-                add(
-                    buildJsonObject {
-                        put("role", if (msg.role == MessageRole.USER) "user" else "assistant")
-                        put("content", msg.content)
-                    }
-                )
+            history.forEachIndexed { idx, msg ->
+                if (msg.isError || msg.content.isBlank() || msg.role == MessageRole.SYSTEM) return@forEachIndexed
+                val images = if (idx == lastUserIdx) latestAttachments.filter { it.kind == AttachmentKind.IMAGE } else emptyList()
+                if (images.isNotEmpty()) {
+                    add(
+                        buildJsonObject {
+                            put("role", "user")
+                            put("content", buildJsonArray {
+                                for (img in images) {
+                                    add(buildJsonObject {
+                                        put("type", "image")
+                                        put("source", buildJsonObject {
+                                            put("type", "base64")
+                                            put("media_type", img.mimeType)
+                                            put("data", img.data)
+                                        })
+                                    })
+                                }
+                                add(buildJsonObject {
+                                    put("type", "text")
+                                    put("text", msg.content)
+                                })
+                            })
+                        }
+                    )
+                } else {
+                    add(
+                        buildJsonObject {
+                            put("role", if (msg.role == MessageRole.USER) "user" else "assistant")
+                            put("content", msg.content)
+                        }
+                    )
+                }
             }
         }
 
@@ -493,12 +577,14 @@ class TransportRegistry(
     override fun streamChat(
         config: ProviderConfig,
         history: List<ChatMessage>,
+        latestAttachments: List<ChatAttachment>,
+        toolsJson: JsonArray?,
     ): Flow<StreamChunk> {
         return when (config.protocol) {
-            ProviderProtocol.OPENAI_COMPATIBLE -> openAi.streamChat(config, history)
-            ProviderProtocol.OPENAI_RESPONSES -> responses.streamChat(config, history)
-            ProviderProtocol.ANTHROPIC -> anthropic.streamChat(config, history)
-            ProviderProtocol.ANTIGRAVITY_GATEWAY -> antigravity.streamChat(config, history)
+            ProviderProtocol.OPENAI_COMPATIBLE -> openAi.streamChat(config, history, latestAttachments, toolsJson)
+            ProviderProtocol.OPENAI_RESPONSES -> responses.streamChat(config, history, latestAttachments)
+            ProviderProtocol.ANTHROPIC -> anthropic.streamChat(config, history, latestAttachments)
+            ProviderProtocol.ANTIGRAVITY_GATEWAY -> antigravity.streamChat(config, history, latestAttachments, toolsJson)
         }
     }
 

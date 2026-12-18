@@ -3,8 +3,11 @@ package dev.silkagent.app
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
@@ -36,14 +39,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -59,13 +66,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.silkagent.app.core.kernel.LocalPortService
 import dev.silkagent.app.core.model.AppSettings
+import dev.silkagent.app.core.model.AttachmentLoader
+import dev.silkagent.app.core.model.ChatAttachment
 import dev.silkagent.app.core.model.ChatSession
 import dev.silkagent.app.core.model.PluginIds
 import dev.silkagent.app.core.model.ProviderConfig
@@ -79,6 +90,7 @@ import dev.silkagent.app.ui.chat.ChatViewModel
 import dev.silkagent.app.ui.chat.FloatingTaskDock
 import dev.silkagent.app.ui.chat.SilkChatList
 import dev.silkagent.app.ui.chat.SilkComposer
+import dev.silkagent.app.ui.chat.ToolApprovalDock
 import dev.silkagent.app.ui.motion.LocalSilkMotionEnabled
 import dev.silkagent.app.ui.motion.ProvideSilkMotion
 import dev.silkagent.app.ui.motion.SilkMotion
@@ -113,6 +125,7 @@ class MainActivity : ComponentActivity() {
                     settingsStore = app.settingsStore,
                     transport = app.transport,
                     privilegeBridge = app.privilegeBridge,
+                    toolBus = app.toolBus,
                 )
             )
             val state by vm.uiState.collectAsStateWithLifecycle()
@@ -125,11 +138,15 @@ class MainActivity : ComponentActivity() {
                         onRegenerateLast = vm::regenerateLastReply,
                         onStop = vm::stopGeneration,
                         onNewChat = vm::createNewSession,
+                        onRenameSession = vm::renameActiveSession,
                         onSelectSession = vm::selectSession,
                         onSelectTab = vm::selectTab,
                         onTogglePin = vm::togglePin,
                         onDeleteSession = vm::deleteSession,
                         onSearchChange = vm::setSearchQuery,
+                        onAddAttachment = vm::addAttachment,
+                        onRemoveAttachment = vm::removeAttachment,
+                        onResolveApproval = vm::resolveToolApproval,
                         onAddTask = vm::addTask,
                         onToggleTask = vm::toggleTask,
                         onDeleteTask = vm::deleteTask,
@@ -139,6 +156,7 @@ class MainActivity : ComponentActivity() {
                         onUpdateSettings = vm::updateSettings,
                         onTestConnection = vm::probeProviderConnection,
                         onFetchModels = vm::fetchProviderModels,
+                        onScanLocalEngines = vm::scanLocalEngines,
                         onRefreshPrivilege = vm::refreshPrivilegeStatus,
                         onRequestShizuku = vm::requestShizukuPermission,
                         onRefreshDevice = vm::collectDeviceSnapshot,
@@ -171,11 +189,15 @@ private fun SilkAgentRoot(
     onRegenerateLast: () -> Unit,
     onStop: () -> Unit,
     onNewChat: (String) -> Unit,
+    onRenameSession: (String) -> Unit,
     onSelectSession: (String) -> Unit,
     onSelectTab: (WorkspaceViewTab) -> Unit,
     onTogglePin: (ChatSession) -> Unit,
     onDeleteSession: (String) -> Unit,
     onSearchChange: (String) -> Unit,
+    onAddAttachment: (ChatAttachment) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+    onResolveApproval: (Boolean) -> Unit,
     onAddTask: (String) -> Unit,
     onToggleTask: (SessionTaskItem) -> Unit,
     onDeleteTask: (String) -> Unit,
@@ -185,6 +207,7 @@ private fun SilkAgentRoot(
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onTestConnection: suspend (ProviderConfig) -> ConnectionProbeResult,
     onFetchModels: suspend (ProviderConfig) -> Result<List<String>>,
+    onScanLocalEngines: suspend () -> List<LocalPortService>,
     onRefreshPrivilege: () -> Unit,
     onRequestShizuku: () -> Boolean,
     onRefreshDevice: () -> Unit,
@@ -195,9 +218,12 @@ private fun SilkAgentRoot(
 ) {
     val palette = LocalSilkPalette.current
     val motionEnabled = LocalSilkMotionEnabled.current
+    val context = LocalContext.current
     var showSettings by remember { mutableStateOf(false) }
     var settingsTargetSection by remember { mutableStateOf(SettingsSection.OVERVIEW) }
     var desktopSidebarOpen by remember { mutableStateOf(true) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameDraft by remember { mutableStateOf("") }
     var toastText by remember { mutableStateOf<String?>(null) }
     var toastSeq by remember { mutableIntStateOf(0) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -213,6 +239,36 @@ private fun SilkAgentRoot(
         toastSeq++
     }
 
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                AttachmentLoader.loadFromUri(context, uri, forceImage = true)
+                    .onSuccess {
+                        onAddAttachment(it)
+                        showToast("已附加图片：${it.name}")
+                    }
+                    .onFailure { showToast(it.message ?: "读取图片失败") }
+            }
+        }
+    }
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                AttachmentLoader.loadFromUri(context, uri, forceImage = false)
+                    .onSuccess {
+                        onAddAttachment(it)
+                        showToast("已附加文件：${it.name}")
+                    }
+                    .onFailure { showToast(it.message ?: "读取文件失败") }
+            }
+        }
+    }
+
     LaunchedEffect(toastSeq) {
         if (toastText != null) {
             delay(2000L)
@@ -226,6 +282,49 @@ private fun SilkAgentRoot(
     val apiConfigured = state.settings.provider.apiKey.isNotBlank() ||
         state.settings.provider.baseUrl.contains("127.0.0.1") ||
         state.settings.provider.baseUrl.contains("localhost")
+
+    if (showRenameDialog && state.activeSessionId != null) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            containerColor = palette.settingsCard,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("重命名会话", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    label = { Text("会话标题", fontSize = 12.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = palette.accent,
+                        unfocusedBorderColor = palette.settingsCardBorder,
+                        focusedContainerColor = palette.canvas,
+                        unfocusedContainerColor = palette.canvas,
+                        focusedTextColor = palette.textPrimary,
+                        unfocusedTextColor = palette.textPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRenameSession(renameDraft)
+                        showRenameDialog = false
+                        showToast("已更新会话标题")
+                    },
+                ) {
+                    Text("确定", color = palette.accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) { Text("取消", color = palette.textSecondary) }
+            },
+        )
+    }
 
     val canHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && state.settings.enableFrostedGlass
     val backdropBlur by animateDpAsState(
@@ -244,6 +343,7 @@ private fun SilkAgentRoot(
         apiConfigured,
         state.kernelMetrics,
         state.privilegeStatus,
+        state.discoveredLocalServices,
     ) {
         SettingsOverviewStats(
             totalSessions = state.sessions.size,
@@ -252,7 +352,21 @@ private fun SilkAgentRoot(
             isConnected = apiConfigured,
             kernelMetrics = state.kernelMetrics,
             privilegeStatus = state.privilegeStatus,
+            discoveredLocalServices = state.discoveredLocalServices,
         )
+    }
+
+    val pickImageAction: () -> Unit = {
+        imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
+    val pickFileAction: () -> Unit = {
+        filePicker.launch(arrayOf("text/*", "application/json", "application/xml", "*/*"))
+    }
+    val renameClickAction: () -> Unit = {
+        if (state.activeSessionId != null) {
+            renameDraft = activeTitle
+            showRenameDialog = true
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(palette.canvas)) {
@@ -303,13 +417,19 @@ private fun SilkAgentRoot(
                         showMenuButton = !desktopSidebarOpen,
                         apiConfigured = apiConfigured,
                         onToggleMenu = { desktopSidebarOpen = !desktopSidebarOpen },
+                        onRenameClick = renameClickAction,
                         onNewChat = { onNewChat(state.activeWorkspace) },
                         onSelectTab = onSelectTab,
-                        onOpenSettings = { openSettingsAt(SettingsSection.OVERVIEW) },
+                        onOpenSettings = { openSettingsAt(SettingsSection.MODELS) },
+                        onOpenOverview = { openSettingsAt(SettingsSection.OVERVIEW) },
                         onOpenMarketplace = { openSettingsAt(SettingsSection.MARKETPLACE) },
                         onSend = onSend,
                         onRegenerateLast = onRegenerateLast,
                         onStop = onStop,
+                        onPickImage = pickImageAction,
+                        onPickFile = pickFileAction,
+                        onRemoveAttachment = onRemoveAttachment,
+                        onResolveApproval = onResolveApproval,
                         onAddTask = onAddTask,
                         onToggleTask = onToggleTask,
                         onDeleteTask = onDeleteTask,
@@ -385,13 +505,19 @@ private fun SilkAgentRoot(
                         showMenuButton = true,
                         apiConfigured = apiConfigured,
                         onToggleMenu = { scope.launch { drawerState.open() } },
+                        onRenameClick = renameClickAction,
                         onNewChat = { onNewChat(state.activeWorkspace) },
                         onSelectTab = onSelectTab,
-                        onOpenSettings = { openSettingsAt(SettingsSection.OVERVIEW) },
+                        onOpenSettings = { openSettingsAt(SettingsSection.MODELS) },
+                        onOpenOverview = { openSettingsAt(SettingsSection.OVERVIEW) },
                         onOpenMarketplace = { openSettingsAt(SettingsSection.MARKETPLACE) },
                         onSend = onSend,
                         onRegenerateLast = onRegenerateLast,
                         onStop = onStop,
+                        onPickImage = pickImageAction,
+                        onPickFile = pickFileAction,
+                        onRemoveAttachment = onRemoveAttachment,
+                        onResolveApproval = onResolveApproval,
                         onAddTask = onAddTask,
                         onToggleTask = onToggleTask,
                         onDeleteTask = onDeleteTask,
@@ -423,6 +549,7 @@ private fun SilkAgentRoot(
             onUpdateSettings = onUpdateSettings,
             onTestConnection = onTestConnection,
             onFetchModels = onFetchModels,
+            onScanLocalEngines = onScanLocalEngines,
             onRefreshPrivilege = onRefreshPrivilege,
             onRequestShizuku = onRequestShizuku,
             onToast = ::showToast,
@@ -464,13 +591,19 @@ private fun ChatWorkspacePane(
     showMenuButton: Boolean,
     apiConfigured: Boolean,
     onToggleMenu: () -> Unit,
+    onRenameClick: () -> Unit,
     onNewChat: () -> Unit,
     onSelectTab: (WorkspaceViewTab) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenOverview: () -> Unit,
     onOpenMarketplace: () -> Unit,
     onSend: (String) -> Unit,
     onRegenerateLast: () -> Unit,
     onStop: () -> Unit,
+    onPickImage: () -> Unit,
+    onPickFile: () -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+    onResolveApproval: (Boolean) -> Unit,
     onAddTask: (String) -> Unit,
     onToggleTask: (SessionTaskItem) -> Unit,
     onDeleteTask: (String) -> Unit,
@@ -501,7 +634,6 @@ private fun ChatWorkspacePane(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        // Row 1: Title + Permission + Active Provider Pill + Quick Actions
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -531,7 +663,11 @@ private fun ChatWorkspacePane(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = state.activeSessionId != null, onClick = onRenameClick)
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
                 )
 
                 if (isWide) {
@@ -583,7 +719,7 @@ private fun ChatWorkspacePane(
                         modifier = Modifier.size(20.dp),
                     )
                 }
-                IconButton(onClick = onOpenSettings, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = onOpenOverview, modifier = Modifier.size(32.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
                         contentDescription = "打开设置",
@@ -594,7 +730,6 @@ private fun ChatWorkspacePane(
             }
         }
 
-        // Row 2: Microkernel Dynamic Tab Strip (Core tabs + currently installed plugin tabs only!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -692,6 +827,12 @@ private fun ChatWorkspacePane(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                         )
 
+                        ToolApprovalDock(
+                            approval = state.pendingApproval,
+                            onApprove = { onResolveApproval(true) },
+                            onDeny = { onResolveApproval(false) },
+                        )
+
                         if (state.settings.enabledPlugins.contains(PluginIds.KANBAN)) {
                             FloatingTaskDock(
                                 tasks = state.tasks,
@@ -708,10 +849,14 @@ private fun ChatWorkspacePane(
                             modelBadge = state.settings.provider.model,
                             presetId = state.settings.provider.presetId,
                             discoveredModels = state.settings.discoveredModels,
+                            pendingAttachments = state.pendingAttachments,
                             permissionMode = state.settings.permissionMode,
                             telemetry = state.telemetry,
                             onSend = onSend,
                             onStop = onStop,
+                            onPickImage = onPickImage,
+                            onPickFile = onPickFile,
+                            onRemoveAttachment = onRemoveAttachment,
                             onCyclePermission = onCyclePermission,
                             onQuickSelectModel = onQuickSelectModel,
                             onOpenSettings = onOpenSettings,

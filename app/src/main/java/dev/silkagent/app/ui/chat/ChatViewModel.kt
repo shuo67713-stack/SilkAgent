@@ -6,14 +6,19 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.silkagent.app.core.database.ChatRepository
 import dev.silkagent.app.core.kernel.KernelMetrics
+import dev.silkagent.app.core.kernel.KernelToolBus
+import dev.silkagent.app.core.kernel.LocalPortService
 import dev.silkagent.app.core.kernel.SilkMicroKernel
 import dev.silkagent.app.core.kernel.SilkPluginCatalog
 import dev.silkagent.app.core.model.AgentPermissionMode
 import dev.silkagent.app.core.model.AppSettings
+import dev.silkagent.app.core.model.AttachmentKind
+import dev.silkagent.app.core.model.ChatAttachment
 import dev.silkagent.app.core.model.ChatMessage
 import dev.silkagent.app.core.model.ChatSession
 import dev.silkagent.app.core.model.MemoryNote
 import dev.silkagent.app.core.model.MessageRole
+import dev.silkagent.app.core.model.PendingToolApproval
 import dev.silkagent.app.core.model.PluginIds
 import dev.silkagent.app.core.model.ProviderConfig
 import dev.silkagent.app.core.model.SessionTaskItem
@@ -30,6 +35,7 @@ import dev.silkagent.app.core.settings.SettingsStore
 import dev.silkagent.app.core.transport.AgentTransport
 import dev.silkagent.app.core.transport.ConnectionProbeResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,6 +66,9 @@ data class ChatUiState(
     val deviceSnapshot: DeviceSnapshot? = null,
     val terminalLogs: List<Pair<String, CommandExecResult>> = emptyList(),
     val sshLogs: List<Pair<String, CommandExecResult>> = emptyList(),
+    val pendingAttachments: List<ChatAttachment> = emptyList(),
+    val pendingApproval: PendingToolApproval? = null,
+    val discoveredLocalServices: List<LocalPortService> = emptyList(),
     val bannerMessage: String? = null,
 )
 
@@ -70,6 +79,7 @@ class ChatViewModel(
     private val settingsStore: SettingsStore,
     private val transport: AgentTransport,
     private val privilegeBridge: PrivilegeBridge,
+    private val toolBus: KernelToolBus,
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
@@ -82,7 +92,11 @@ class ChatViewModel(
     private val deviceSnapshot = MutableStateFlow<DeviceSnapshot?>(null)
     private val terminalLogs = MutableStateFlow<List<Pair<String, CommandExecResult>>>(emptyList())
     private val sshLogs = MutableStateFlow<List<Pair<String, CommandExecResult>>>(emptyList())
+    private val pendingAttachments = MutableStateFlow<List<ChatAttachment>>(emptyList())
+    private val pendingApproval = MutableStateFlow<PendingToolApproval?>(null)
+    private val discoveredLocalServices = MutableStateFlow<List<LocalPortService>>(emptyList())
 
+    private var approvalDeferred: CompletableDeferred<Boolean>? = null
     private var streamJob: Job? = null
 
     private val sessionsFlow = searchQuery.flatMapLatest { q ->
@@ -107,6 +121,14 @@ class ChatViewModel(
         SystemBundle(metrics, priv, snap, tLogs, sLogs)
     }
 
+    private val interactiveFlow = combine(
+        pendingAttachments,
+        pendingApproval,
+        discoveredLocalServices,
+    ) { atts, appr, locals ->
+        InteractiveBundle(atts, appr, locals)
+    }
+
     val uiState: StateFlow<ChatUiState> = combine(
         sessionsFlow,
         activeSessionId,
@@ -119,6 +141,7 @@ class ChatViewModel(
         searchQuery,
         bannerMessage,
         systemStateFlow,
+        interactiveFlow,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val sessions = values[0] as List<ChatSession>
@@ -134,6 +157,7 @@ class ChatViewModel(
         val query = values[8] as String
         val banner = values[9] as String?
         val sys = values[10] as SystemBundle
+        val inter = values[11] as InteractiveBundle
 
         kernel.updateActivePluginCount(settings.enabledPlugins.size)
         val visibleTabs = SilkPluginCatalog.visibleTabs(settings.enabledPlugins)
@@ -164,6 +188,9 @@ class ChatViewModel(
             deviceSnapshot = sys.snap,
             terminalLogs = sys.terminalLogs,
             sshLogs = sys.sshLogs,
+            pendingAttachments = inter.attachments,
+            pendingApproval = inter.approval,
+            discoveredLocalServices = inter.localServices,
             bannerMessage = banner,
         )
     }.stateIn(
@@ -205,6 +232,15 @@ class ChatViewModel(
         bannerMessage.value = null
     }
 
+    fun renameActiveSession(newTitle: String) {
+        val sid = activeSessionId.value ?: return
+        val clean = newTitle.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            repository.updateSessionTitle(sid, clean, System.currentTimeMillis())
+        }
+    }
+
     fun togglePin(session: ChatSession) {
         viewModelScope.launch {
             repository.togglePin(session.id, !session.pinned)
@@ -221,22 +257,40 @@ class ChatViewModel(
         }
     }
 
+    fun addAttachment(attachment: ChatAttachment) {
+        pendingAttachments.value = (pendingAttachments.value + attachment).take(6)
+    }
+
+    fun removeAttachment(id: String) {
+        pendingAttachments.value = pendingAttachments.value.filterNot { it.id == id }
+    }
+
+    fun resolveToolApproval(approved: Boolean) {
+        pendingApproval.value = null
+        approvalDeferred?.complete(approved)
+        approvalDeferred = null
+    }
+
     fun addTask(title: String) {
         val clean = title.trim()
         if (clean.isEmpty()) return
         viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            val sid = ensureActiveSession(defaultTitle = clean.take(28), now = now)
-            repository.upsertTask(
-                SessionTaskItem(
-                    id = UUID.randomUUID().toString(),
-                    sessionId = sid,
-                    title = clean,
-                    done = false,
-                    createdAt = now,
-                )
-            )
+            addTaskInternal(clean)
         }
+    }
+
+    private suspend fun addTaskInternal(clean: String) {
+        val now = System.currentTimeMillis()
+        val sid = ensureActiveSession(defaultTitle = clean.take(28), now = now)
+        repository.upsertTask(
+            SessionTaskItem(
+                id = UUID.randomUUID().toString(),
+                sessionId = sid,
+                title = clean,
+                done = false,
+                createdAt = now,
+            )
+        )
     }
 
     fun toggleTask(task: SessionTaskItem) {
@@ -282,9 +336,7 @@ class ChatViewModel(
 
     fun requestShizukuPermission(): Boolean {
         val triggered = privilegeBridge.requestShizukuPermission()
-        if (triggered) {
-            refreshPrivilegeStatus()
-        }
+        if (triggered) refreshPrivilegeStatus()
         return triggered
     }
 
@@ -293,6 +345,12 @@ class ChatViewModel(
             deviceSnapshot.value = privilegeBridge.collectDeviceSnapshot()
             refreshPrivilegeStatus()
         }
+    }
+
+    suspend fun scanLocalEngines(): List<LocalPortService> {
+        val found = toolBus.scanLocalAiPorts()
+        discoveredLocalServices.value = found
+        return found
     }
 
     fun runTerminalCommand(command: String) {
@@ -353,6 +411,7 @@ class ChatViewModel(
     }
 
     fun stopGeneration() {
+        resolveToolApproval(false)
         streamJob?.cancel()
         streamJob = null
         val current = liveStreamingMessage.value
@@ -375,7 +434,8 @@ class ChatViewModel(
 
     fun sendMessage(rawPrompt: String) {
         val prompt = rawPrompt.trim()
-        if (prompt.isEmpty()) return
+        val attachments = pendingAttachments.value
+        if (prompt.isEmpty() && attachments.isEmpty()) return
 
         // Built-in practical slash commands
         if (prompt.startsWith("/task ")) {
@@ -393,9 +453,12 @@ class ChatViewModel(
         }
         if (prompt.startsWith("/shell ")) {
             val cmd = prompt.removePrefix("/shell ").trim()
-            if (cmd.isNotEmpty()) {
-                executeInlineShellInChat(cmd)
-            }
+            if (cmd.isNotEmpty()) executeInlineShellInChat(cmd)
+            return
+        }
+        if (prompt.startsWith("/fetch ")) {
+            val url = prompt.removePrefix("/fetch ").trim()
+            if (url.isNotEmpty()) executeInlineWebFetchInChat(url)
             return
         }
 
@@ -407,13 +470,29 @@ class ChatViewModel(
             return
         }
 
+        pendingAttachments.value = emptyList()
         bannerMessage.value = null
         activeTab.value = WorkspaceViewTab.CHAT
         stopGeneration()
 
+        val textFiles = attachments.filter { it.kind == AttachmentKind.TEXT_FILE }
+        val imageAttachments = attachments.filter { it.kind == AttachmentKind.IMAGE }
+        val fullUserText = buildString {
+            append(prompt.ifBlank { "请分析我附加的图片或文件内容。" })
+            for (file in textFiles) {
+                append("\n\n<附件 文件名=\"${file.name}\">\n")
+                append(file.data.take(16_000))
+                append("\n</附件>")
+            }
+            if (imageAttachments.isNotEmpty()) {
+                append("\n\n[已附带 ${imageAttachments.size} 张图片: ${imageAttachments.joinToString(", ") { it.name }}]")
+            }
+        }
+
         streamJob = viewModelScope.launch {
             val now = System.currentTimeMillis()
-            val title = prompt.lineSequence().firstOrNull().orEmpty().take(36).ifBlank { "新会话" }
+            val title = (prompt.ifBlank { attachments.firstOrNull()?.name ?: "新会话" })
+                .lineSequence().firstOrNull().orEmpty().take(36).ifBlank { "新会话" }
             val sessionId = ensureActiveSession(defaultTitle = title, now = now)
 
             val existing = repository.getMessages(sessionId)
@@ -421,7 +500,7 @@ class ChatViewModel(
                 id = UUID.randomUUID().toString(),
                 sessionId = sessionId,
                 role = MessageRole.USER,
-                content = prompt,
+                content = fullUserText,
                 createdAt = now,
             )
             repository.upsertMessage(userMsg)
@@ -431,87 +510,157 @@ class ChatViewModel(
                 repository.touchSession(sessionId, now)
             }
 
-            val assistantId = UUID.randomUUID().toString()
-            val assistantStart = System.currentTimeMillis()
-            val streamStartNs = System.nanoTime()
-            val contentBuf = StringBuilder()
-            val reasoningBuf = StringBuilder()
-            val toolsMap = LinkedHashMap<String, ToolCallItem>()
-            var reasoningStartNs = 0L
-            var reasoningDurationMs = 0L
-            var lastEmitNs = 0L
+            // Multi-step Agentic tool loop (up to 4 autonomous tool rounds per user turn)
+            val workingHistory = (existing + userMsg).toMutableList()
+            val toolsJson = toolBus.toOpenAiToolsJson(settings)
 
-            fun buildSnapshot(streaming: Boolean, isError: Boolean = false): ChatMessage {
-                val elapsedMs = ((System.nanoTime() - streamStartNs) / 1_000_000L).coerceAtLeast(1L)
-                val approxTokens = estimateTokenCount(contentBuf.length + reasoningBuf.length)
-                val tps = if (elapsedMs >= 150L) approxTokens * 1000f / elapsedMs else 0f
-                return ChatMessage(
-                    id = assistantId,
-                    sessionId = sessionId,
-                    role = MessageRole.ASSISTANT,
-                    content = contentBuf.toString(),
-                    reasoning = reasoningBuf.toString(),
-                    reasoningDurationMs = reasoningDurationMs,
-                    totalDurationMs = elapsedMs,
-                    tokensPerSec = tps,
-                    toolCalls = toolsMap.values.toList(),
-                    isStreaming = streaming,
-                    isError = isError,
-                    createdAt = assistantStart,
-                )
-            }
+            for (round in 0 until MAX_AGENT_TOOL_ROUNDS) {
+                val assistantId = UUID.randomUUID().toString()
+                val assistantStart = System.currentTimeMillis()
+                val streamStartNs = System.nanoTime()
+                val contentBuf = StringBuilder()
+                val reasoningBuf = StringBuilder()
+                val toolsMap = LinkedHashMap<String, ToolCallItem>()
+                var reasoningStartNs = 0L
+                var reasoningDurationMs = 0L
+                var lastEmitNs = 0L
 
-            liveStreamingMessage.value = buildSnapshot(streaming = true)
+                fun buildSnapshot(streaming: Boolean, isError: Boolean = false): ChatMessage {
+                    val elapsedMs = ((System.nanoTime() - streamStartNs) / 1_000_000L).coerceAtLeast(1L)
+                    val approxTokens = estimateTokenCount(contentBuf.length + reasoningBuf.length)
+                    val tps = if (elapsedMs >= 150L) approxTokens * 1000f / elapsedMs else 0f
+                    return ChatMessage(
+                        id = assistantId,
+                        sessionId = sessionId,
+                        role = MessageRole.ASSISTANT,
+                        content = contentBuf.toString(),
+                        reasoning = reasoningBuf.toString(),
+                        reasoningDurationMs = reasoningDurationMs,
+                        totalDurationMs = elapsedMs,
+                        tokensPerSec = tps,
+                        toolCalls = toolsMap.values.toList(),
+                        isStreaming = streaming,
+                        isError = isError,
+                        createdAt = assistantStart,
+                    )
+                }
 
-            try {
-                val history = existing + userMsg
-                transport.streamChat(provider, history).collect { chunk ->
-                    val nowNs = System.nanoTime()
-                    when (chunk) {
-                        is StreamChunk.ReasoningDelta -> {
-                            if (reasoningStartNs == 0L) reasoningStartNs = nowNs
-                            reasoningBuf.append(chunk.delta)
-                            reasoningDurationMs = (nowNs - reasoningStartNs) / 1_000_000L
+                liveStreamingMessage.value = buildSnapshot(streaming = true)
+
+                try {
+                    transport.streamChat(
+                        config = provider,
+                        history = workingHistory,
+                        latestAttachments = if (round == 0) imageAttachments else emptyList(),
+                        toolsJson = toolsJson,
+                    ).collect { chunk ->
+                        val nowNs = System.nanoTime()
+                        when (chunk) {
+                            is StreamChunk.ReasoningDelta -> {
+                                if (reasoningStartNs == 0L) reasoningStartNs = nowNs
+                                reasoningBuf.append(chunk.delta)
+                                reasoningDurationMs = (nowNs - reasoningStartNs) / 1_000_000L
+                            }
+                            is StreamChunk.TextDelta -> {
+                                contentBuf.append(chunk.delta)
+                            }
+                            is StreamChunk.ToolCallDelta -> {
+                                val prev = toolsMap[chunk.id]
+                                toolsMap[chunk.id] = ToolCallItem(
+                                    id = chunk.id,
+                                    name = chunk.name.ifBlank { prev?.name ?: "工具调用" },
+                                    arguments = (prev?.arguments ?: "") + chunk.argumentsDelta,
+                                    status = "pending",
+                                )
+                            }
+                            StreamChunk.Done -> Unit
                         }
-                        is StreamChunk.TextDelta -> {
-                            contentBuf.append(chunk.delta)
+
+                        if (nowNs - lastEmitNs >= STREAM_COALESCE_NS || chunk is StreamChunk.Done) {
+                            lastEmitNs = nowNs
+                            liveStreamingMessage.value = buildSnapshot(streaming = chunk !is StreamChunk.Done)
                         }
-                        is StreamChunk.ToolCallDelta -> {
-                            val prev = toolsMap[chunk.id]
-                            toolsMap[chunk.id] = ToolCallItem(
-                                id = chunk.id,
-                                name = chunk.name.ifBlank { prev?.name ?: "工具调用" },
-                                arguments = (prev?.arguments ?: "") + chunk.argumentsDelta,
-                                status = "done",
+                    }
+
+                    // If model invoked tools, run them through Microkernel Tool Bus (with permission gate)
+                    if (toolsMap.isNotEmpty() && round < MAX_AGENT_TOOL_ROUNDS - 1) {
+                        val executedTools = mutableListOf<ToolCallItem>()
+                        val resultSummary = StringBuilder()
+
+                        for ((_, call) in toolsMap) {
+                            val needsApproval = toolBus.requiresUserApproval(call.name, settings.permissionMode)
+                            val approved = if (!needsApproval) {
+                                true
+                            } else {
+                                val deferred = CompletableDeferred<Boolean>()
+                                approvalDeferred = deferred
+                                pendingApproval.value = PendingToolApproval(
+                                    callId = call.id,
+                                    toolName = call.name,
+                                    arguments = call.arguments,
+                                    reason = if (call.name == "shell_exec") "特权终端命令需您确认后执行" else "标准模式下工具调用需确认",
+                                )
+                                deferred.await()
+                            }
+
+                            val output = if (approved) {
+                                toolBus.executeTool(
+                                    name = call.name,
+                                    argumentsJson = call.arguments,
+                                    settings = settings,
+                                    onAddTask = { t -> addTaskInternal(t) },
+                                    onAddMemory = { t, c -> addMemoryNote(t, c) },
+                                )
+                            } else {
+                                "用户拒绝执行工具 ${call.name}"
+                            }
+
+                            val completedCall = call.copy(
+                                output = output,
+                                status = if (approved) "done" else "denied",
                             )
+                            executedTools += completedCall
+                            toolsMap[call.id] = completedCall
+                            resultSummary.appendLine("[工具 ${call.name} 返回结果]\n$output\n")
                         }
-                        StreamChunk.Done -> Unit
+
+                        val intermediateMsg = buildSnapshot(streaming = false).copy(toolCalls = executedTools)
+                        liveStreamingMessage.value = null
+                        repository.upsertMessage(intermediateMsg)
+                        repository.touchSession(sessionId, System.currentTimeMillis())
+
+                        workingHistory += intermediateMsg
+                        workingHistory += ChatMessage(
+                            id = "tool_res_${UUID.randomUUID().toString().take(6)}",
+                            sessionId = sessionId,
+                            role = MessageRole.USER,
+                            content = "以下是刚刚执行的工具返回结果，请结合结果继续用中文完成回答：\n\n$resultSummary",
+                            createdAt = System.currentTimeMillis(),
+                        )
+                        continue
                     }
 
-                    if (nowNs - lastEmitNs >= STREAM_COALESCE_NS || chunk is StreamChunk.Done) {
-                        lastEmitNs = nowNs
-                        liveStreamingMessage.value = buildSnapshot(streaming = chunk !is StreamChunk.Done)
+                    val finished = buildSnapshot(streaming = false)
+                    liveStreamingMessage.value = null
+                    repository.upsertMessage(finished)
+                    repository.touchSession(sessionId, System.currentTimeMillis())
+                    break
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    val errText = if (contentBuf.isNotEmpty()) {
+                        contentBuf.toString() + "\n\n[已中断：${t.message ?: t.javaClass.simpleName}]"
+                    } else {
+                        "请求失败：${t.message ?: t.javaClass.simpleName}"
                     }
+                    contentBuf.clear()
+                    contentBuf.append(errText)
+                    val failed = buildSnapshot(streaming = false, isError = true)
+                    liveStreamingMessage.value = null
+                    repository.upsertMessage(failed)
+                    repository.touchSession(sessionId, System.currentTimeMillis())
+                    break
                 }
-
-                val finished = buildSnapshot(streaming = false)
-                liveStreamingMessage.value = null
-                repository.upsertMessage(finished)
-                repository.touchSession(sessionId, System.currentTimeMillis())
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                val errText = if (contentBuf.isNotEmpty()) {
-                    contentBuf.toString() + "\n\n[已中断：${t.message ?: t.javaClass.simpleName}]"
-                } else {
-                    "请求失败：${t.message ?: t.javaClass.simpleName}"
-                }
-                contentBuf.clear()
-                contentBuf.append(errText)
-                val failed = buildSnapshot(streaming = false, isError = true)
-                liveStreamingMessage.value = null
-                repository.upsertMessage(failed)
-                repository.touchSession(sessionId, System.currentTimeMillis())
             }
         }
     }
@@ -531,7 +680,7 @@ class ChatViewModel(
             )
             val res = privilegeBridge.executeCommand(cmd, uiState.value.settings.privilegeMode)
             val tool = ToolCallItem(
-                id = "shell_${now}",
+                id = "shell_$now",
                 name = "特权终端 (${res.usedChannel})",
                 arguments = cmd,
                 output = res.output,
@@ -544,6 +693,44 @@ class ChatViewModel(
                     role = MessageRole.ASSISTANT,
                     content = "```sh\n${res.output}\n```\n\n通道：`${res.usedChannel}` · 退出码：`${res.exitCode}` · 耗时：`${res.durationMs}ms`",
                     totalDurationMs = res.durationMs,
+                    toolCalls = listOf(tool),
+                    createdAt = System.currentTimeMillis(),
+                )
+            )
+            repository.touchSession(sid, System.currentTimeMillis())
+        }
+    }
+
+    private fun executeInlineWebFetchInChat(url: String) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val sid = ensureActiveSession(defaultTitle = "网页: ${url.take(24)}", now = now)
+            repository.upsertMessage(
+                ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    sessionId = sid,
+                    role = MessageRole.USER,
+                    content = "/fetch $url",
+                    createdAt = now,
+                )
+            )
+            val start = System.currentTimeMillis()
+            val text = toolBus.fetchReadableWebPage(url)
+            val dur = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            val tool = ToolCallItem(
+                id = "fetch_$now",
+                name = "网页读取 (web_fetch)",
+                arguments = url,
+                output = text.take(1500),
+                status = "done",
+            )
+            repository.upsertMessage(
+                ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    sessionId = sid,
+                    role = MessageRole.ASSISTANT,
+                    content = "已提取 `$url` 正文（前 2500 字）：\n\n${text.take(2500)}",
+                    totalDurationMs = dur,
                     toolCalls = listOf(tool),
                     createdAt = System.currentTimeMillis(),
                 )
@@ -615,8 +802,15 @@ class ChatViewModel(
         val sshLogs: List<Pair<String, CommandExecResult>>,
     )
 
+    private data class InteractiveBundle(
+        val attachments: List<ChatAttachment>,
+        val approval: PendingToolApproval?,
+        val localServices: List<LocalPortService>,
+    )
+
     companion object {
         private const val STREAM_COALESCE_NS = 32_000_000L
+        private const val MAX_AGENT_TOOL_ROUNDS = 4
 
         fun factory(
             kernel: SilkMicroKernel,
@@ -624,10 +818,11 @@ class ChatViewModel(
             settingsStore: SettingsStore,
             transport: AgentTransport,
             privilegeBridge: PrivilegeBridge,
+            toolBus: KernelToolBus,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return ChatViewModel(kernel, repository, settingsStore, transport, privilegeBridge) as T
+                return ChatViewModel(kernel, repository, settingsStore, transport, privilegeBridge, toolBus) as T
             }
         }
     }
