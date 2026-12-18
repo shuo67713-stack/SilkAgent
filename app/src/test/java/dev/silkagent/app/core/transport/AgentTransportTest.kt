@@ -419,7 +419,12 @@ class AgentTransportTest {
                 while (client.dispatcher.runningCallsCount() > 0) delay(10)
                 true
             } ?: false
-            assertTrue("stage=idle idle=$idle running=${client.dispatcher.runningCallsCount()}", idle)
+            if (!idle) {
+                val dump = Thread.getAllStackTraces().entries
+                    .filter { it.key.name.contains("OkHttp", ignoreCase = true) || it.key.name.contains("Test worker") }
+                    .joinToString("\n") { (t, st) -> "${t.name} [${t.state}]\n" + st.take(22).joinToString("\n") { "  $it" } }
+                org.junit.Assert.fail("stage=idle running=${client.dispatcher.runningCallsCount()}\n$dump")
+            }
         } finally {
             job.cancel()
         }
