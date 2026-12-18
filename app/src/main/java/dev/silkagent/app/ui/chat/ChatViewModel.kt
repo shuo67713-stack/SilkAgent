@@ -117,11 +117,11 @@ internal class SettingsAccess(
     private val lock = Mutex()
     private val failed = mutableSetOf<String>()
 
-    private fun checkSaved(market: Boolean, execution: Boolean) {
+    private fun checkSaved(market: Boolean, execution: Boolean, remote: Boolean = false) {
         val affected = failed.firstOrNull {
             when (it) {
                 "市场来源", "市场线路" -> market
-                "远程主机" -> execution
+                "远程主机" -> remote
                 else -> execution || (market && it.startsWith("插件/"))
             }
         } ?: return
@@ -129,8 +129,10 @@ internal class SettingsAccess(
         throw SettingsProblem("${label}未保存，请在设置中重新操作并保存后再试")
     }
 
-    suspend fun latestSettings(market: Boolean = false, execution: Boolean = true): AppSettings = lock.withLock {
-        checkSaved(market, execution)
+    suspend fun latestSettings(
+        market: Boolean = false, execution: Boolean = true, remote: Boolean = false,
+    ): AppSettings = lock.withLock {
+        checkSaved(market, execution, remote)
         try {
             read()
         } catch (ce: CancellationException) {
@@ -833,7 +835,7 @@ class ChatViewModel(
         val clean = command.trim()
         if (clean.isEmpty()) return
         launchChecked("无法执行远程命令，请检查插件设置") {
-            val settings = latestSettings()
+            val settings = settingsAccess.latestSettings(remote = true)
             check(PluginIds.SSH_WORKSPACE in settings.enabledPlugins)
             val res = privilegeBridge.executeSshCommand(host, clean, settings.privilegeMode)
             sshLogs.value = (sshLogs.value + ("${host.label}: $clean" to res)).takeLast(30)
@@ -912,7 +914,9 @@ class ChatViewModel(
         onProgress: (String) -> Unit = {},
     ): PluginInstallResult = settingsAccess.installPlugin { settings ->
         requireCurrentEntry(entry, settings)
-        pluginEngine.installCommunityPlugin(entry, settings.marketRegion, onProgress)
+        pluginEngine.installCommunityPlugin(entry, settings.marketRegion, onProgress).also { result ->
+            if (result.success) requireCurrentEntry(entry, settings)
+        }
     }
 
     suspend fun installPluginFromDirectInput(
