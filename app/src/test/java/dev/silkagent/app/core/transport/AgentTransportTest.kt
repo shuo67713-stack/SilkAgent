@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
@@ -396,24 +397,31 @@ class AgentTransportTest {
         assertEquals((0 until 512).map { StreamChunk.TextDelta(it.toString()) } + StreamChunk.Done, received)
     }
 
-    @org.junit.Ignore("CI: cancellation of a backpressured trySendBlocking callback did not release OkHttp dispatcher within timeout; tracked for follow-up")
     @Test
     fun cancellingBackpressuredCollectorReleasesCallbackThread() = runBlocking {
         val firstChunk = CompletableDeferred<Unit>()
         val body = burstBody(512)
         val client = OkHttpClient.Builder().addInterceptor { response(it.request(), body = body) }.build()
-        withTimeout(10_000) {
-            val job = launch {
-                TransportRegistry(client).streamChat(config(), emptyList()).buffer(0).collect {
-                    firstChunk.complete(Unit)
-                    awaitCancellation()
-                }
+        val job = launch {
+            TransportRegistry(client).streamChat(config(), emptyList()).buffer(0).collect {
+                firstChunk.complete(Unit)
+                awaitCancellation()
             }
-            firstChunk.await()
+        }
+        try {
+            val gotFirst = withTimeoutOrNull(3_000) { firstChunk.await(); true } ?: false
+            assertTrue("stage=first gotFirst=$gotFirst running=${client.dispatcher.runningCallsCount()}", gotFirst)
             delay(100)
-            assertTrue(client.dispatcher.runningCallsCount() > 0)
-            job.cancelAndJoin()
-            while (client.dispatcher.runningCallsCount() > 0) delay(10)
+            assertTrue("stage=after-delay running=${client.dispatcher.runningCallsCount()}", client.dispatcher.runningCallsCount() > 0)
+            val cancelled = withTimeoutOrNull(3_000) { job.cancelAndJoin(); true } ?: false
+            assertTrue("stage=cancel cancelled=$cancelled running=${client.dispatcher.runningCallsCount()}", cancelled)
+            val idle = withTimeoutOrNull(3_000) {
+                while (client.dispatcher.runningCallsCount() > 0) delay(10)
+                true
+            } ?: false
+            assertTrue("stage=idle idle=$idle running=${client.dispatcher.runningCallsCount()}", idle)
+        } finally {
+            job.cancel()
         }
     }
 

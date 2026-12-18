@@ -72,6 +72,36 @@ class ChatViewModelTest {
         assertEquals("new", fixture.access.latestSettings().activeChannelId)
     }
 
+    @Test fun cancelledChannelChangeRequiresConfirmationButMarketReadsRemainAvailable() = runTest {
+        val fixture = SettingsFixture(AppSettings(activeChannelId = "old"))
+        fixture.failure = CancellationException("cancelled")
+        val cancelled = runCatching { fixture.access.saveSettings { it.copy(activeChannelId = "new") } }
+        assertTrue(cancelled.exceptionOrNull() is CancellationException)
+        assertTrue(runCatching { fixture.access.latestSettings() }.exceptionOrNull() is SettingsProblem)
+        assertEquals(fixture.stored, fixture.access.latestSettings(market = true, execution = false))
+        fixture.failure = null
+        fixture.access.saveSettings(channelSelection = true) { it.copy(activeChannelId = "old") }
+        assertEquals("old", fixture.access.latestSettings().activeChannelId)
+    }
+
+    @Test fun failedMarketSourceWriteBlocksDownloadsButLeavesChatUsable() = runTest {
+        val fixture = SettingsFixture()
+        val source = MarketIndexSource("test", "fixture", "https://example.invalid/catalog")
+        fixture.failure = IOException("simulated failure")
+        runCatching { fixture.access.saveSettings { it.copy(marketSources = listOf(source)) } }
+        assertEquals(fixture.stored, fixture.access.latestSettings())
+        var contacted = false
+        val result = fixture.access.installPlugin {
+            contacted = true
+            PluginInstallResult(false, message = "unexpected download")
+        }
+        assertFalse(result.success)
+        assertFalse(contacted)
+        fixture.failure = null
+        fixture.access.saveSettings { it.copy(marketSources = listOf(source)) }
+        assertEquals(listOf(source), fixture.access.latestSettings(market = true).marketSources)
+    }
+
     @Test fun failedRevocationCannotBeClearedByAnotherPluginChange() = runTest {
         val fixture = SettingsFixture(AppSettings(enabledPlugins = setOf(PluginIds.KANBAN, PluginIds.WEB_FETCH)))
         val revoke: (AppSettings) -> AppSettings = { it.copy(enabledPlugins = it.enabledPlugins - PluginIds.WEB_FETCH) }
