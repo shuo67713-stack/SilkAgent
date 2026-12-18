@@ -405,7 +405,8 @@ class ChatViewModel(
     private val terminalLogs = MutableStateFlow<List<Pair<String, CommandExecResult>>>(emptyList())
     private val sshLogs = MutableStateFlow<List<Pair<String, CommandExecResult>>>(emptyList())
     private val discoveredLocalServices = MutableStateFlow<List<LocalPortService>>(emptyList())
-    private val market = MutableStateFlow<Pair<MarketRoute?, MarketCatalogState>>(null to MarketCatalogState())
+    private data class CatalogView(val route: MarketRoute?, val state: MarketCatalogState, val request: Any? = null)
+    private val market = MutableStateFlow(CatalogView(null, MarketCatalogState()))
 
     private val sessionsFlow = searchQuery.flatMapLatest { q ->
         repository.observeSessions(q)
@@ -475,8 +476,7 @@ class ChatViewModel(
         val sys = values[6] as SystemBundle
         @Suppress("UNCHECKED_CAST")
         val locals = values[7] as List<LocalPortService>
-        @Suppress("UNCHECKED_CAST")
-        val (catalogRoute, published) = values[8] as Pair<MarketRoute?, MarketCatalogState>
+        val (catalogRoute, published) = values[8] as CatalogView
         val catalog = if (catalogRoute == settings.marketRoute()) published else MarketCatalogState()
 
         kernel.updateActivePluginCount(settings.enabledPlugins.size)
@@ -867,26 +867,26 @@ class ChatViewModel(
             bannerMessage.value = problem.guidance
             return MarketCatalogState(errorMessage = problem.guidance)
         }
-        val prior = market.value.takeIf { it.first == route }?.second ?: MarketCatalogState()
-        val loading = route to prior.copy(isLoading = true, errorMessage = null)
+        val prior = market.value.takeIf { it.route == route }?.state?.copy(isLoading = false) ?: MarketCatalogState()
+        val loading = CatalogView(route, prior.copy(isLoading = true, errorMessage = null), Any())
         market.value = loading
-        val loaded = try {
+        var published = prior
+        try {
             val result = pluginEngine.loadCatalog(route.region, route.sources, forceRefresh)
             if (route != settingsAccess.latestSettings(market = true, execution = false).marketRoute()) {
                 return MarketCatalogState(errorMessage = "市场来源已变更，请刷新目录")
             }
-            result
+            published = result
         } catch (ce: CancellationException) {
             throw ce
         } catch (problem: SettingsProblem) {
-            prior.copy(isLoading = false, errorMessage = problem.guidance)
+            published = prior.copy(errorMessage = problem.guidance)
         } catch (_: Exception) {
-            prior.copy(isLoading = false, errorMessage = "目录加载失败，请检查网络并刷新")
+            published = prior.copy(errorMessage = "目录加载失败，请检查网络并刷新")
         } finally {
-            market.compareAndSet(loading, route to prior.copy(isLoading = false))
+            market.compareAndSet(loading, CatalogView(route, published))
         }
-        if (market.value.first == route) market.value = route to loaded
-        return loaded
+        return published
     }
 
     private fun requireCurrentEntry(entry: CommunityPluginEntry, settings: AppSettings) {
@@ -943,8 +943,8 @@ class ChatViewModel(
     ): Result<List<AiPluginRecommendation>> = try {
         val catalog = loadMarketCatalog()
         val settings = settingsAccess.latestSettings(market = true)
-        if (catalog.plugins.isEmpty() || market.value.first != settings.marketRoute() ||
-            pluginEngine.catalogState.value !== catalog) {
+        if (catalog.plugins.isEmpty() || market.value.route != settings.marketRoute() ||
+            pluginEngine.catalogState.value != catalog) {
             Result.failure(SettingsProblem(catalog.errorMessage ?: "请刷新插件目录后重试"))
         } else request(settings)
     } catch (problem: SettingsProblem) {
