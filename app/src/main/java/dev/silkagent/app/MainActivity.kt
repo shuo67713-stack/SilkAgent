@@ -97,6 +97,7 @@ import dev.silkagent.app.ui.chat.ChatViewModel
 import dev.silkagent.app.ui.chat.FloatingTaskDock
 import dev.silkagent.app.ui.chat.SilkChatList
 import dev.silkagent.app.ui.chat.SilkComposer
+import dev.silkagent.app.ui.chat.SilkTelemetryStrip
 import dev.silkagent.app.ui.chat.ToolApprovalDock
 import dev.silkagent.app.ui.market.PluginMarketCallbacks
 import dev.silkagent.app.ui.motion.LocalSilkMotionEnabled
@@ -1001,7 +1002,6 @@ private fun ChatWorkspacePane(
                                 modelGroups = modelGroups,
                                 pendingAttachments = state.pendingAttachments,
                                 permissionMode = state.settings.permissionMode,
-                                telemetry = state.telemetry,
                                 onSend = onSend,
                                 onStop = onStop,
                                 onPickImage = onPickImage,
@@ -1025,6 +1025,10 @@ private fun ChatWorkspacePane(
                                 textFieldState = state.draftField,
                                 canAcceptMessage = canAcceptMessage,
                                 clearTextOnSend = false,
+                                compactMode = compactVertical,
+                            )
+                            SilkTelemetryStrip(
+                                telemetry = state.telemetry,
                                 compactMode = compactVertical,
                             )
                         }

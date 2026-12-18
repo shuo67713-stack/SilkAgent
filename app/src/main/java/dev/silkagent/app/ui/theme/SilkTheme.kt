@@ -6,6 +6,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -340,37 +341,40 @@ fun SilkTheme(
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
-    val palette = SilkThemeCatalog.resolve(
-        themeMode = themeMode,
-        activeThemeId = activeThemeId,
-        customThemes = customThemes,
-        systemDark = systemDark,
-    )
-    val isDark = palette.isDark
-    val colorScheme = if (isDark) {
-        darkColorScheme(
-            primary = palette.accent,
-            background = palette.canvas,
-            surface = palette.surfaceElevated,
-            surfaceVariant = palette.surfaceHover,
-            outline = palette.glassBorder,
-            onPrimary = Color.White,
-            onBackground = palette.textPrimary,
-            onSurface = palette.textPrimary,
-            error = palette.danger,
+    val palette = remember(themeMode, activeThemeId, customThemes, systemDark) {
+        SilkThemeCatalog.resolve(
+            themeMode = themeMode,
+            activeThemeId = activeThemeId,
+            customThemes = customThemes,
+            systemDark = systemDark,
         )
-    } else {
-        lightColorScheme(
-            primary = palette.accent,
-            background = palette.canvas,
-            surface = palette.surfaceElevated,
-            surfaceVariant = palette.surfaceHover,
-            outline = palette.glassBorder,
-            onPrimary = Color.White,
-            onBackground = palette.textPrimary,
-            onSurface = palette.textPrimary,
-            error = palette.danger,
-        )
+    }
+    val colorScheme = remember(palette) {
+        if (palette.isDark) {
+            darkColorScheme(
+                primary = palette.accent,
+                background = palette.canvas,
+                surface = palette.surfaceElevated,
+                surfaceVariant = palette.surfaceHover,
+                outline = palette.glassBorder,
+                onPrimary = Color.White,
+                onBackground = palette.textPrimary,
+                onSurface = palette.textPrimary,
+                error = palette.danger,
+            )
+        } else {
+            lightColorScheme(
+                primary = palette.accent,
+                background = palette.canvas,
+                surface = palette.surfaceElevated,
+                surfaceVariant = palette.surfaceHover,
+                outline = palette.glassBorder,
+                onPrimary = Color.White,
+                onBackground = palette.textPrimary,
+                onSurface = palette.textPrimary,
+                error = palette.danger,
+            )
+        }
     }
 
     CompositionLocalProvider(LocalSilkPalette provides palette) {

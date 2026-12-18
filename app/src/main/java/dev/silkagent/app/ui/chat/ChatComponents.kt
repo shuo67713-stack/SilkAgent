@@ -173,6 +173,9 @@ fun SilkChatList(
     val lastAssistantId = remember(messages) {
         messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.id
     }
+    val latestUserId = remember(messages) {
+        messages.lastOrNull { it.role == MessageRole.USER }?.id
+    }
     val seenMessageIds = remember { HashSet<String>() }
     val lastMsg = messages.lastOrNull()
     val tailKey = lastMsg?.let { "${it.id}:${it.content.length}:${it.reasoning.length}:${it.toolCalls.size}:${it.isStreaming}" }
@@ -196,7 +199,7 @@ fun SilkChatList(
             isFollowingBottom = true
             return@LaunchedEffect
         }
-        val latestUserMsgId = messages.lastOrNull { it.role == MessageRole.USER }?.id
+        val latestUserMsgId = latestUserId
         val newUserArrived = latestUserMsgId != null && latestUserMsgId != lastObservedUserMsgId
         if (newUserArrived) {
             lastObservedUserMsgId = latestUserMsgId
@@ -1077,7 +1080,6 @@ fun SilkComposer(
     modelGroups: List<ProviderModelGroup>,
     pendingAttachments: List<ChatAttachment> = emptyList(),
     permissionMode: AgentPermissionMode,
-    telemetry: SessionTelemetry,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
     onPickImage: () -> Unit = {},
@@ -1755,59 +1757,79 @@ fun SilkComposer(
             }
         }
 
-        // Workstation bottom telemetry strip (hidden in tight vertical/landscape+IME space so composer stays clear)
-        if (!compactMode) {
-            Spacer(modifier = Modifier.height(6.dp))
+        // Workstation bottom telemetry strip is rendered by SilkTelemetryStrip
+        // outside SilkComposer so streaming telemetry updates never recompose the composer.
+    }
+}
+
+/**
+ * Live telemetry footer (turns/steps/speed, token count, context usage).
+ * Kept outside SilkComposer so 32ms streaming updates only invalidate this strip.
+ */
+@Composable
+fun SilkTelemetryStrip(
+    telemetry: SessionTelemetry,
+    compactMode: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    if (compactMode) return
+    val palette = LocalSilkPalette.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = if (compactMode) 12.dp else 16.dp, vertical = if (compactMode) 4.dp else 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier
+                .widthIn(max = 800.dp)
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
             Row(
-                modifier = Modifier
-                    .widthIn(max = 800.dp)
-                    .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Speed,
-                        contentDescription = null,
-                        tint = palette.textMuted,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    val speedPart = if (telemetry.tokensPerSec > 0f) {
-                        " · ${String.format(Locale.US, "%.0f", telemetry.tokensPerSec)} Token/s"
-                    } else ""
-                    Text(
-                        text = "${telemetry.turns} 轮 ${telemetry.steps} 步$speedPart",
-                        color = palette.textMuted,
-                        fontSize = 11.5.sp,
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Storage,
-                        contentDescription = null,
-                        tint = palette.textMuted,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = "${formatTokenCount(telemetry.estimatedTokens)} Token",
-                        color = palette.textMuted,
-                        fontSize = 11.5.sp,
-                    )
-                }
-
+                Icon(
+                    imageVector = Icons.Rounded.Speed,
+                    contentDescription = null,
+                    tint = palette.textMuted,
+                    modifier = Modifier.size(13.dp),
+                )
+                val speedPart = if (telemetry.tokensPerSec > 0f) {
+                    " · ${String.format(Locale.US, "%.0f", telemetry.tokensPerSec)} Token/s"
+                } else ""
                 Text(
-                    text = "上下文 ${telemetry.contextUsagePercent}%",
+                    text = "${telemetry.turns} 轮 ${telemetry.steps} 步$speedPart",
                     color = palette.textMuted,
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                 )
             }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Storage,
+                    contentDescription = null,
+                    tint = palette.textMuted,
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    text = "${formatTokenCount(telemetry.estimatedTokens)} Token",
+                    color = palette.textMuted,
+                    fontSize = 11.5.sp,
+                )
+            }
+
+            Text(
+                text = "上下文 ${telemetry.contextUsagePercent}%",
+                color = palette.textMuted,
+                fontSize = 11.sp,
+            )
         }
     }
 }

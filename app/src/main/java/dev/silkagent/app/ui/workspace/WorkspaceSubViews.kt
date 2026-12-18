@@ -229,9 +229,20 @@ fun ContextInsightView(
     val palette = LocalSilkPalette.current
     val clipboard = LocalClipboardManager.current
 
-    val userChars = remember(messages) { messages.filter { it.role == MessageRole.USER }.sumOf { it.content.length } }
-    val assistantChars = remember(messages) { messages.filter { it.role == MessageRole.ASSISTANT }.sumOf { it.content.length } }
-    val reasoningChars = remember(messages) { messages.sumOf { it.reasoning.length } }
+    val stats = remember(messages) {
+        var user = 0
+        var assistant = 0
+        var reasoning = 0
+        for (m in messages) {
+            if (m.role == MessageRole.USER) user += m.content.length
+            else if (m.role == MessageRole.ASSISTANT) assistant += m.content.length
+            reasoning += m.reasoning.length
+        }
+        Triple(user, assistant, reasoning)
+    }
+    val userChars = stats.first
+    val assistantChars = stats.second
+    val reasoningChars = stats.third
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
