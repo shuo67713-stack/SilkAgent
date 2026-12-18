@@ -12,34 +12,121 @@ import dev.silkagent.app.core.model.ProviderConfig
 import dev.silkagent.app.core.model.StreamChunk
 import dev.silkagent.app.core.privilege.PrivilegeBridge
 import dev.silkagent.app.core.transport.AgentTransport
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.BufferedInputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Locale
+import java.util.PriorityQueue
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+private suspend fun <T> Call.awaitMappedResponse(transform: (Response) -> T): T =
+    suspendCancellableCoroutine { continuation ->
+        val call = this
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) runCatching { continuation.resumeWithException(e) }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val value = response.use(transform)
+                    if (continuation.isActive) runCatching { continuation.resume(value) }
+                } catch (t: Throwable) {
+                    if (continuation.isActive) runCatching { continuation.resumeWithException(t) }
+                }
+            }
+        })
+    }
+
+private suspend fun <T> runCatchingCancellable(block: suspend () -> T): Result<T> = try {
+    Result.success(block())
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (t: Throwable) {
+    Result.failure(t)
+}
+
+private fun java.io.Reader.readPrefix(limit: Int): String = buildString {
+    val buffer = CharArray(minOf(8192, limit))
+    while (length < limit) {
+        val read = this@readPrefix.read(buffer, 0, minOf(buffer.size, limit - length))
+        if (read <= 0) break
+        append(buffer, 0, read)
+    }
+}
+
+private fun InputStream.copyToLimited(output: FileOutputStream, maxBytes: Long) {
+    val buffer = ByteArray(32 * 1024)
+    var copied = 0L
+    while (true) {
+        val count = read(buffer)
+        if (count < 0) break
+        copied += count
+        require(copied <= maxBytes) { "响应超过 ${maxBytes / 1024 / 1024}MB 限制" }
+        output.write(buffer, 0, count)
+    }
+}
+
+private fun replaceCatalogCache(source: File, target: File) {
+    target.parentFile?.mkdirs()
+    try {
+        Files.move(
+            source.toPath(),
+            target.toPath(),
+            StandardCopyOption.REPLACE_EXISTING,
+            StandardCopyOption.ATOMIC_MOVE,
+        )
+    } catch (_: AtomicMoveNotSupportedException) {
+        Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
+private fun JsonElement?.asIntOrNull(): Int? = runCatching {
+    this?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+}.getOrNull()
 
 enum class MarketSortMode(val label: String) {
     HOT("综合热度"),
@@ -215,8 +302,8 @@ private data class RawPluginItem(
     val description: RawLocalizedText? = null,
     val npm: String? = null,
     val version: String? = null,
-    val stars: Int? = null,
-    val downloads: Int? = null,
+    val stars: JsonElement? = null,
+    val downloads: JsonElement? = null,
     val capabilities: List<String>? = null,
     val capabilityRedLines: List<String>? = null,
     val install: String? = null,
@@ -225,22 +312,40 @@ private data class RawPluginItem(
     val metadata: JsonObject? = null,
 )
 
+// Decode one entry at a time: retaining a JsonArray for the entire 16k-entry
+// registry alongside the converted entries increases peak memory. Consume a bad
+// entry in full before skipping it so the next item remains readable.
+private object CatalogItemSerializer : KSerializer<RawPluginItem> {
+    private val delegate = RawPluginItem.serializer()
+    override val descriptor = delegate.descriptor
+    override fun serialize(encoder: Encoder, value: RawPluginItem) = delegate.serialize(encoder, value)
+    override fun deserialize(decoder: Decoder): RawPluginItem {
+        val source = decoder as JsonDecoder
+        val item = source.decodeJsonElement()
+        return try {
+            source.json.decodeFromJsonElement(delegate, item)
+        } catch (_: Exception) {
+            RawPluginItem()
+        }
+    }
+}
+
 @Serializable
 private data class RawCatalogDoc(
     val name: String? = null,
     val updated: String? = null,
-    val count: Int? = null,
+    val count: JsonElement? = null,
     val categories: Map<String, RawLocalizedText>? = null,
-    val plugins: List<RawPluginItem>? = null,
+    val plugins: List<@Serializable(with = CatalogItemSerializer::class) RawPluginItem>? = null,
     val data: RawCatalogInner? = null,
 )
 
 @Serializable
 private data class RawCatalogInner(
     val updated: String? = null,
-    val count: Int? = null,
+    val count: JsonElement? = null,
     val categories: Map<String, RawLocalizedText>? = null,
-    val plugins: List<RawPluginItem>? = null,
+    val plugins: List<@Serializable(with = CatalogItemSerializer::class) RawPluginItem>? = null,
 )
 
 @Serializable
@@ -269,11 +374,18 @@ private data class SilkPluginJsonManifest(
  * - Auto-registers HTTP / Shell / CLI tools into KernelToolBus
  * - Supports local Node / DSH runtime bridge when installed on the device
  */
-class SilkPluginEngine(
-    private val context: Context,
-    private val privilegeBridge: PrivilegeBridge,
-    private val httpClient: OkHttpClient = defaultMarketClient(),
+class SilkPluginEngine private constructor(
+    private val cacheDirectory: () -> File,
+    private val filesDirectory: () -> File,
+    private val bridge: () -> PrivilegeBridge,
+    private val httpClient: OkHttpClient,
 ) {
+    constructor(context: Context, privilegeBridge: PrivilegeBridge, httpClient: OkHttpClient = defaultMarketClient()) :
+        this({ context.cacheDir }, { context.filesDir }, { privilegeBridge }, httpClient)
+
+    internal constructor(directory: File, client: OkHttpClient) :
+        this({ directory }, { directory }, { error("No privilege bridge in isolated storage tests") }, client)
+
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -282,249 +394,139 @@ class SilkPluginEngine(
     }
 
     private val pluginsRootDir: File
-        get() = File(context.filesDir, "silk-plugins").apply { mkdirs() }
+        get() = File(filesDirectory(), "silk-plugins").apply { mkdirs() }
 
     private val catalogCacheFile: File
-        get() = File(context.cacheDir, "silk_community_catalog.json")
+        get() = File(cacheDirectory(), "silk_community_catalog.json")
+    private val officialSkillCacheFile: File
+        get() = File(cacheDirectory(), "silk_official_skill_registry.json")
 
     private val _catalogState = MutableStateFlow(MarketCatalogState())
     val catalogState: StateFlow<MarketCatalogState> = _catalogState.asStateFlow()
+    private val catalogLoadMutex = Mutex()
+    private val installMutex = Mutex()
+    private data class CatalogKey(val region: String, val sources: List<MarketIndexSource>)
+    private var loadedKey: CatalogKey? = null
+    @Volatile private var catalogLoadGeneration = 0L
+    private var lastNetworkGeneration = 0L
 
-    @OptIn(ExperimentalSerializationApi::class)
     suspend fun loadCatalog(
         region: String = "china",
         extraSources: List<MarketIndexSource> = emptyList(),
         forceRefresh: Boolean = false,
-    ): MarketCatalogState = withContext(Dispatchers.IO) {
-        val existing = _catalogState.value
-        if (!forceRefresh && existing.plugins.isNotEmpty()) {
-            return@withContext existing
+    ): MarketCatalogState {
+        val generation = catalogLoadGeneration
+        val key = CatalogKey(region, extraSources.filter { it.enabled && it.url.isNotBlank() }.distinctBy { it.url.trim() })
+        catalogLoadMutex.lock()
+        val previous = _catalogState.value
+        try {
+            if (key == loadedKey) {
+                if (!forceRefresh && previous.plugins.isNotEmpty() && previous.errorMessage == null) return previous
+                if (lastNetworkGeneration > generation || (!forceRefresh && catalogLoadGeneration > generation)) return previous
+            }
+            val existing = if (key == loadedKey) previous else MarketCatalogState()
+            _catalogState.value = existing.copy(isLoading = true, errorMessage = null)
+            val loaded = withContext(Dispatchers.IO) { loadCatalogLocked(key, forceRefresh, existing) }
+            loadedKey = key
+            _catalogState.value = loaded
+            catalogLoadGeneration++
+            if (forceRefresh) lastNetworkGeneration = catalogLoadGeneration
+            return loaded
+        } catch (failure: Throwable) {
+            // A cancelled refresh must not leave the settings page spinning or
+            // publish a partially merged catalog to another waiting caller.
+            _catalogState.value = previous
+            throw failure
+        } finally {
+            catalogLoadMutex.unlock()
         }
+    }
 
-        _catalogState.value = existing.copy(isLoading = true, errorMessage = null)
-        val startMs = System.currentTimeMillis()
-
-        // Serve warm disk cache immediately while refreshing if not forced
-        if (!forceRefresh && catalogCacheFile.exists() && catalogCacheFile.length() > 1024L) {
-            runCatching {
-                FileInputStream(catalogCacheFile).buffered().use { stream ->
-                    val parsed = parseCatalogStream(stream, "本地缓存")
-                    if (parsed.plugins.isNotEmpty()) {
-                        val warmed = parsed.copy(
-                            isLoading = false,
-                            loadDurationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
-                        )
-                        _catalogState.value = warmed
-                        return@withContext warmed
-                    }
-                }
+    private suspend fun readSource(
+        cache: File, urls: List<Pair<String, String>>, label: String, forceRefresh: Boolean,
+        errors: MutableList<String>,
+    ): MarketCatalogState? {
+        fun readCache(): MarketCatalogState? {
+            if (!cache.isFile || cache.length() !in 1L..MAX_CATALOG_BYTES) return null
+            return try {
+                cache.inputStream().buffered().use { parseCatalogStream(it, label) }.takeIf { it.plugins.isNotEmpty() }
+            } catch (_: Exception) {
+                null
             }
         }
-
-        val urls = buildList {
-            if (region == "china") {
-                add("jsDelivr CDN" to "https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/plugins.json")
-                add("DSH 社区源站" to "https://awesome-dsh-plugin.com/plugins.json")
-                add("jsDelivr 精简索引" to "https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json")
-            } else {
-                add("DSH 社区源站" to "https://awesome-dsh-plugin.com/plugins.json")
-                add("jsDelivr CDN" to "https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/plugins.json")
-                add("jsDelivr 精简索引" to "https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json")
-            }
-        }
-
-        var primaryState: MarketCatalogState? = null
-        val errors = mutableListOf<String>()
-
-        for ((label, url) in urls) {
-            val result = runCatching {
-                val req = Request.Builder()
-                    .url(url)
+        if (!forceRefresh) readCache()?.let { return it }
+        for ((name, url) in urls) {
+            currentCoroutineContext().ensureActive()
+            val result = runCatchingCancellable {
+                val request = Request.Builder().url(url)
                     .header("User-Agent", "SilkAgent/0.6 (Android)")
-                    .header("Accept", "application/json")
-                    .get()
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        error("HTTP ${resp.code}")
+                    .header("Accept", "application/json").build()
+                val temp = File.createTempFile("silk_catalog_", ".tmp", cacheDirectory())
+                try {
+                    httpClient.newCall(request).awaitMappedResponse { response ->
+                        if (!response.isSuccessful) error("HTTP ${response.code}")
+                        val body = response.body ?: error("空响应")
+                        require(body.contentLength() <= MAX_CATALOG_BYTES)
+                        temp.outputStream().use { body.byteStream().copyToLimited(it, MAX_CATALOG_BYTES) }
                     }
-                    val tmpFile = File(context.cacheDir, "silk_community_catalog.tmp")
-                    resp.body?.byteStream()?.use { input ->
-                        FileOutputStream(tmpFile).use { output ->
-                            input.copyTo(output, bufferSize = 32 * 1024)
-                        }
-                    } ?: error("响应体为空")
-
-                    val parsed = FileInputStream(tmpFile).buffered().use { stream ->
-                        parseCatalogStream(stream, label)
-                    }
-                    if (parsed.plugins.isEmpty()) {
-                        tmpFile.delete()
-                        error("目录解析为空")
-                    }
-                    if (catalogCacheFile.exists()) catalogCacheFile.delete()
-                    tmpFile.renameTo(catalogCacheFile)
+                    val parsed = temp.inputStream().buffered().use { parseCatalogStream(it, name) }
+                    check(parsed.plugins.isNotEmpty())
+                    currentCoroutineContext().ensureActive()
+                    runCatching { replaceCatalogCache(temp, cache) }
                     parsed
+                } finally {
+                    temp.delete()
                 }
             }
-
-            result.onSuccess { parsed ->
-                primaryState = parsed
-            }.onFailure { err ->
-                errors += "$label: ${err.message ?: err.javaClass.simpleName}"
-            }
-            if (primaryState != null) break
+            result.getOrNull()?.let { return it }
         }
-
-        // Merge official SilkAgent GitHub runtime skill packs + any user-configured extra catalog URLs
-        val mergedPlugins = LinkedHashMap<String, CommunityPluginEntry>()
-        val mergedCategories = LinkedHashMap<String, String>(
-            primaryState?.categories ?: MarketCatalogState.DEFAULT_CATEGORIES
-        )
-
-        val officialSkillUrls = if (region == "china") {
-            listOf(
-                "https://cdn.jsdelivr.net/gh/shuo67713-stack/SilkAgent@main/skills/registry.json",
-                "https://gh-proxy.com/https://raw.githubusercontent.com/shuo67713-stack/SilkAgent/main/skills/registry.json",
-                "https://raw.githubusercontent.com/shuo67713-stack/SilkAgent/main/skills/registry.json",
-            )
-        } else {
-            listOf(
-                "https://raw.githubusercontent.com/shuo67713-stack/SilkAgent/main/skills/registry.json",
-                "https://cdn.jsdelivr.net/gh/shuo67713-stack/SilkAgent@main/skills/registry.json",
-            )
-        }
-        for (url in officialSkillUrls) {
-            val loadedOfficial = runCatching {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "SilkAgent/0.6 (Android)")
-                    .get()
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use false
-                    resp.body?.byteStream()?.buffered()?.use { stream ->
-                        val official = parseCatalogStream(stream, "SilkAgent 官方 GitHub 技能库")
-                        official.categories.forEach { (k, v) -> mergedCategories.putIfAbsent(k, v) }
-                        official.plugins.forEach { p -> mergedPlugins[p.id] = p }
-                        official.plugins.isNotEmpty()
-                    } ?: false
-                }
-            }.getOrDefault(false)
-            if (loadedOfficial) break
-        }
-
-        primaryState?.plugins?.forEach { mergedPlugins.putIfAbsent(it.id, it) }
-
-        for (src in extraSources.filter { it.enabled && it.url.isNotBlank() }) {
-            runCatching {
-                val req = Request.Builder()
-                    .url(src.url.trim())
-                    .header("User-Agent", "SilkAgent/0.6 (Android)")
-                    .get()
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        resp.body?.byteStream()?.buffered()?.use { stream ->
-                            val extra = parseCatalogStream(stream, src.name)
-                            extra.categories.forEach { (k, v) -> mergedCategories.putIfAbsent(k, v) }
-                            extra.plugins.forEach { p -> mergedPlugins[p.id] = p.copy(sourceLabel = src.name) }
-                        }
-                    }
-                }
-            }
-        }
-
-        val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-        val finalState = if (mergedPlugins.isNotEmpty()) {
-            MarketCatalogState(
-                isLoading = false,
-                plugins = mergedPlugins.values.toList(),
-                categories = mergedCategories,
-                totalCount = mergedPlugins.size,
-                updatedAt = primaryState?.updatedAt.orEmpty(),
-                loadedFrom = primaryState?.loadedFrom ?: "自定义索引源",
-                loadDurationMs = elapsed,
-                errorMessage = null,
-            )
-        } else {
-            MarketCatalogState(
-                isLoading = false,
-                plugins = existing.plugins,
-                categories = existing.categories,
-                totalCount = existing.totalCount,
-                loadedFrom = existing.loadedFrom,
-                loadDurationMs = elapsed,
-                errorMessage = "无法拉取社区目录（${errors.joinToString("；")}）",
-            )
-        }
-        _catalogState.value = finalState
-        finalState
+        val fallback = if (forceRefresh) readCache() else null
+        errors += if (fallback == null) "$label 不可用" else "$label 刷新失败，已保留可用缓存"
+        return fallback
     }
 
-    @OptIn(ExperimentalSerializationApi::class)
-    internal fun parseCatalogStream(stream: InputStream, sourceLabel: String): MarketCatalogState {
-        val doc = json.decodeFromStream<RawCatalogDoc>(stream)
-        val innerPlugins = doc.plugins ?: doc.data?.plugins ?: emptyList()
-        val rawCats = doc.categories ?: doc.data?.categories ?: emptyMap()
-        val categories = LinkedHashMap<String, String>(MarketCatalogState.DEFAULT_CATEGORIES)
-        for ((k, v) in rawCats) {
-            val label = v.zh?.takeIf { it.isNotBlank() } ?: v.en?.takeIf { it.isNotBlank() } ?: k
-            categories[k] = label
+    private suspend fun loadCatalogLocked(
+        key: CatalogKey, forceRefresh: Boolean, existing: MarketCatalogState,
+    ): MarketCatalogState {
+        val started = System.nanoTime()
+        val errors = mutableListOf<String>()
+        val cdn = "jsDelivr CDN" to "https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/plugins.json"
+        val origin = "DSH 社区源站" to "https://awesome-dsh-plugin.com/plugins.json"
+        val primaryUrls = (if (key.region == "china") listOf(cdn, origin) else listOf(origin, cdn)) +
+            ("jsDelivr 精简索引" to "https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json")
+        val primary = readSource(catalogCacheFile, primaryUrls, "社区目录", forceRefresh, errors)
+        val officialOrigin = "https://raw.githubusercontent.com/shuo67713-stack/SilkAgent/main/skills/registry.json"
+        val officialCdn = "https://cdn.jsdelivr.net/gh/shuo67713-stack/SilkAgent@main/skills/registry.json"
+        val officialUrls = if (key.region == "china") listOf(officialCdn, "https://gh-proxy.com/$officialOrigin", officialOrigin)
+            else listOf(officialOrigin, officialCdn)
+        val official = readSource(officialSkillCacheFile, officialUrls.map { "SilkAgent 官方 GitHub 技能库" to it },
+            "官方 Skill 缓存", forceRefresh, errors)
+        val plugins = linkedMapOf<String, CommunityPluginEntry>()
+        val categories = LinkedHashMap(primary?.categories ?: MarketCatalogState.DEFAULT_CATEGORIES)
+        official?.categories?.forEach { (id, title) -> categories.putIfAbsent(id, title) }
+        official?.plugins?.forEach { plugins[it.id] = it }
+        primary?.plugins?.forEach { plugins.putIfAbsent(it.id, it) }
+        for (source in key.sources) {
+            val url = source.url.trim()
+            val id = java.util.UUID.nameUUIDFromBytes(url.toByteArray())
+            val cache = File(cacheDirectory(), "silk_extra_$id.json")
+            val extra = readSource(cache, listOf(source.name to url), source.name, forceRefresh, errors) ?: continue
+            extra.categories.forEach { (category, title) -> categories.putIfAbsent(category, title) }
+            extra.plugins.forEach { plugins[it.id] = it }
         }
-
-        val list = ArrayList<CommunityPluginEntry>(innerPlugins.size)
-        val seen = HashSet<String>(innerPlugins.size)
-        for (item in innerPlugins) {
-            val rawName = item.name.ifBlank { item.title }
-            if (rawName.isBlank()) continue
-            val repoUrl = item.url.ifBlank {
-                item.repository?.get("url")?.jsonPrimitive?.contentOrNull.orEmpty()
-            }
-            val owner = item.owner.ifBlank {
-                extractGitHubOwnerRepo(repoUrl)?.first ?: item.title.substringBefore('/', "")
-            }
-            val id = buildPluginId(owner, rawName)
-            if (!seen.add(id)) continue
-
-            val cats = extractCategories(item)
-            val npmName = item.npm?.trim().orEmpty()
-            list += CommunityPluginEntry(
-                id = id,
-                name = rawName,
-                owner = owner.ifBlank { "community" },
-                url = repoUrl,
-                page = item.page.ifBlank { item.homepage },
-                categories = cats,
-                descZh = item.description?.zh?.trim().orEmpty(),
-                descEn = item.description?.en?.trim().orEmpty(),
-                npm = npmName,
-                version = item.version?.trim().orEmpty(),
-                stars = item.stars ?: 0,
-                downloads = item.downloads ?: 0,
-                capabilities = item.capabilities ?: emptyList(),
-                capabilityRedLines = item.capabilityRedLines ?: emptyList(),
-                installCommand = item.install?.trim().orEmpty().ifBlank {
-                    when {
-                        npmName.isNotBlank() -> "dsh plugin --profile web add $npmName"
-                        repoUrl.isNotBlank() -> "dsh plugin --profile web add github:${owner}/${rawName.substringBefore('#')}"
-                        else -> ""
-                    }
-                },
-                added = item.added?.trim().orEmpty(),
-                sourceLabel = sourceLabel,
-            )
-        }
-
+        // With no disk space a last successful in-memory catalog is still useful.
+        if (primary == null) existing.plugins.forEach { plugins.putIfAbsent(it.id, it) }
         return MarketCatalogState(
-            isLoading = false,
-            plugins = list,
-            categories = categories,
-            totalCount = doc.count ?: doc.data?.count ?: list.size,
-            updatedAt = doc.updated ?: doc.data?.updated ?: "",
-            loadedFrom = sourceLabel,
+            plugins = plugins.values.toList(), categories = categories, totalCount = plugins.size,
+            updatedAt = primary?.updatedAt ?: existing.updatedAt,
+            loadedFrom = primary?.loadedFrom ?: official?.loadedFrom ?: existing.loadedFrom.ifBlank { "自定义索引源" },
+            loadDurationMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L),
+            errorMessage = errors.takeIf { it.isNotEmpty() }?.joinToString("；"),
         )
     }
+
+    internal fun parseCatalogStream(stream: InputStream, sourceLabel: String): MarketCatalogState =
+        parseCatalogStreamWithJson(stream, sourceLabel, json)
 
     /**
      * Direct zero-wait adaptive installer:
@@ -537,74 +539,128 @@ class SilkPluginEngine(
         region: String = "china",
         onProgress: (String) -> Unit = {},
     ): PluginInstallResult = withContext(Dispatchers.IO) {
-        val safeDirName = sanitizeDirName(entry.id)
-        val targetDir = File(pluginsRootDir, safeDirName)
-        if (targetDir.exists()) targetDir.deleteRecursively()
-        targetDir.mkdirs()
+        installMutex.lock()
+        try {
+            val root = pluginsRootDir.canonicalFile
+            val target = File(root, sanitizeDirName(entry.id))
+            require(target.canonicalFile.parentFile == root && !Files.isSymbolicLink(target.toPath()))
+            val staging = Files.createTempDirectory(root.toPath(), ".install-").toFile()
+            try {
+                val result = preparePlugin(entry, region, onProgress, staging, target)
+                if (!result.success) return@withContext result
+                currentCoroutineContext().ensureActive()
+                val backup = File(root, ".prior-${java.util.UUID.randomUUID()}")
+                if (target.exists()) check(target.renameTo(backup)) { "无法备份已安装插件" }
+                if (!staging.renameTo(target)) {
+                    if (backup.exists()) check(backup.renameTo(target)) { "旧插件保留在备份目录" }
+                    error("无法保存插件")
+                }
+                if (backup.exists()) backup.deleteRecursively()
+                result
+            } finally {
+                if (staging.exists()) staging.deleteRecursively()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            PluginInstallResult(false, message = "插件安装未完成，请检查下载与本地存储")
+        } finally {
+            installMutex.unlock()
+        }
+    }
 
+    // Never let files left by a failed mirror satisfy the checks for the next candidate.
+    private fun clearFailedExtraction(staging: File) {
+        checkNotNull(staging.listFiles()).forEach { check(it.deleteRecursively()) }
+    }
+
+    private fun canReplacePlugin(installed: File, staged: File, fromArchive: Boolean, validTheme: Boolean): Boolean {
+        if (!installed.isDirectory) return false
+        // A raw fallback only knows a few fixed paths. It cannot replace a package with
+        // a code entry point, nested assets or other files that were not fetched.
+        val previous = installed.walkTopDown().onFail { _, error -> throw error }
+        for (file in previous) {
+            if (Files.isSymbolicLink(file.toPath())) return false
+            if (file.isDirectory) continue
+            val relative = file.relativeTo(installed)
+            if (fromArchive && relative.parent == null && file.name in listOf("README.md", "README.zh.md")) continue
+            val replacement = File(staged, relative.path)
+            if (!replacement.isFile || (file.length() > 0 && replacement.length() == 0L)) return false
+        }
+
+        var hasPayload = false
+        for (file in staged.walkTopDown().maxDepth(4).filter { it.isFile }) {
+            val relative = file.relativeTo(staged)
+            val name = file.name.lowercase(Locale.ROOT)
+            when {
+                name == "silk-plugin.json" -> {
+                    val manifest = json.decodeFromString<SilkPluginJsonManifest>(file.readText())
+                    val old = File(installed, relative.path)
+                    if (old.isFile) {
+                        val prior = json.decodeFromString<SilkPluginJsonManifest>(old.readText())
+                        if (prior.skillPrompt.isNotBlank() && manifest.skillPrompt.isBlank()) return false
+                        if (prior.endpointUrl.isNotBlank() && manifest.endpointUrl.isBlank()) return false
+                        if (prior.shellCommandTemplate.isNotBlank() && manifest.shellCommandTemplate.isBlank()) return false
+                    }
+                    if (manifest.skillPrompt.isNotBlank() || manifest.endpointUrl.isNotBlank() ||
+                        manifest.shellCommandTemplate.isNotBlank()) hasPayload = true
+                }
+                name == "skill.md" || (name.endsWith(".md") && !name.startsWith("readme") &&
+                    relative.invariantSeparatorsPath.split('/').any { it == "skills" || it == "prompts" }) -> {
+                    val text = file.bufferedReader().use { it.readPrefix(2400) }.trimStart()
+                    if (text.isEmpty() || text.startsWith("<html", true) || text.startsWith("<!doctype html", true)) return false
+                    hasPayload = true
+                }
+                name == "package.json" -> {
+                    val pkg = json.parseToJsonElement(file.readText()).jsonObject
+                    val bin = pkg["bin"]
+                    val entries = if (bin is JsonObject) bin.values else listOfNotNull(bin)
+                    for (entry in entries) {
+                        val script = File(file.parentFile, entry.jsonPrimitive.content).canonicalFile
+                        if (!script.toPath().startsWith(staged.toPath()) || !script.isFile || script.length() == 0L) return false
+                        hasPayload = true
+                    }
+                }
+                fromArchive && file.extension in listOf("js", "mjs", "cjs", "ts") && file.length() > 0 -> hasPayload = true
+            }
+        }
+        return hasPayload || validTheme
+    }
+
+    private suspend fun preparePlugin(
+        entry: CommunityPluginEntry, region: String, onProgress: (String) -> Unit,
+        targetDir: File, destination: File,
+    ): PluginInstallResult {
         val logs = mutableListOf<String>()
-        var downloadedFiles = 0
-
-        // 1. Try direct npm tarball first if entry has npm package
+        var archiveFiles = 0
+        var rawFiles = 0
         if (entry.npm.isNotBlank()) {
             onProgress("正在从 npm 镜像拉取 ${entry.npm}…")
-            val npmRes = downloadAndExtractNpmTarball(entry.npm, targetDir, region)
-            if (npmRes.isSuccess) {
-                downloadedFiles = npmRes.getOrDefault(0)
-                logs += "已直连下载并解压 npm 包：${entry.npm}（$downloadedFiles 个文件）"
+            archiveFiles = downloadAndExtractNpmTarball(entry.npm, targetDir, region).getOrDefault(0)
+            if (archiveFiles > 0) {
+                logs += "已下载并解压 npm 包：${entry.npm}（$archiveFiles 个文件）"
             } else {
+                clearFailedExtraction(targetDir)
                 logs += "npm 拉取未命中，自动切换 GitHub 仓库下载"
             }
         }
 
-        // 2. Fallback or primary: GitHub repo archive / key raw files
-        if (downloadedFiles == 0 && entry.url.isNotBlank()) {
-            val ownerRepo = extractGitHubOwnerRepo(entry.url)
-            if (ownerRepo != null) {
-                if (ownerRepo.third.isNotBlank()) {
-                    onProgress("正在通过 GitHub / CDN 极速拉取子目录技能文件…")
-                    val rawCount = downloadKeyRawFilesFromGitHub(
-                        owner = ownerRepo.first,
-                        repo = ownerRepo.second,
-                        subPath = ownerRepo.third,
-                        targetDir = targetDir,
-                        region = region,
-                    )
-                    downloadedFiles = rawCount
-                    if (rawCount > 0) {
-                        logs += "已直连 GitHub / jsDelivr 拉取 $rawCount 个技能包核心文件"
-                    }
-                }
-                if (downloadedFiles == 0) {
-                    onProgress("正在直连 GitHub 拉取 ${ownerRepo.first}/${ownerRepo.second}…")
-                    val zipCount = downloadAndExtractGitHubZip(
-                        owner = ownerRepo.first,
-                        repo = ownerRepo.second,
-                        subPath = ownerRepo.third,
-                        targetDir = targetDir,
-                        region = region,
-                    )
-                    if (zipCount > 0) {
-                        downloadedFiles = zipCount
-                        logs += "已下载并解压 GitHub 仓库源码（$zipCount 个文件）"
-                    } else {
-                        onProgress("正在拉取插件核心文件（package.json / SKILL.md / CSS）…")
-                        val rawCount = downloadKeyRawFilesFromGitHub(
-                            owner = ownerRepo.first,
-                            repo = ownerRepo.second,
-                            subPath = ownerRepo.third,
-                            targetDir = targetDir,
-                            region = region,
-                        )
-                        downloadedFiles = rawCount
-                        if (rawCount > 0) {
-                            logs += "已拉取 $rawCount 个核心清单/文档/样式文件"
-                        }
-                    }
+        // A raw probe cannot discover resources in a subdirectory. Prefer the scoped archive.
+        if (archiveFiles == 0) {
+            extractGitHubOwnerRepo(entry.url)?.let { (owner, repo, subPath) ->
+                onProgress("正在直连 GitHub 拉取 $owner/$repo…")
+                archiveFiles = downloadAndExtractGitHubZip(owner, repo, subPath, targetDir, region)
+                if (archiveFiles > 0) {
+                    logs += "已下载并解压 GitHub 仓库源码（$archiveFiles 个文件）"
+                } else {
+                    onProgress("正在拉取插件核心文件（package.json / SKILL.md / CSS）…")
+                    rawFiles = downloadKeyRawFilesFromGitHub(owner, repo, subPath, targetDir, region)
+                    if (rawFiles > 0) logs += "已拉取 $rawFiles 个核心清单/文档/样式文件"
                 }
             }
         }
 
+        val downloadedFiles = archiveFiles + rawFiles
         onProgress("正在自动分析插件能力并挂载到运行引擎…")
         val synthesized = synthesizePluginFromDir(
             pluginId = entry.id,
@@ -617,6 +673,7 @@ class SilkPluginEngine(
             npmPackage = entry.npm,
             capabilities = entry.capabilities,
             dir = targetDir,
+            destination = destination,
         )
 
         logs += synthesized.detailLines
@@ -624,7 +681,7 @@ class SilkPluginEngine(
             logs += "已按元数据模式挂载 Skill 描述（离线或仓库私有）"
         }
 
-        PluginInstallResult(
+        return PluginInstallResult(
             success = synthesized.spec != null,
             spec = synthesized.spec,
             compiledTheme = synthesized.compiledTheme,
@@ -814,7 +871,12 @@ class SilkPluginEngine(
 
     fun removePluginFiles(spec: CustomPluginSpec) {
         if (spec.localPath.isNotBlank()) {
-            runCatching { File(spec.localPath).deleteRecursively() }
+            val root = pluginsRootDir.canonicalFile
+            val target = File(root, sanitizeDirName(spec.id))
+            if (target.canonicalFile.parentFile == root && !Files.isSymbolicLink(target.toPath()) &&
+                File(spec.localPath).canonicalFile == target.canonicalFile) {
+                target.deleteRecursively()
+            }
         }
     }
 
@@ -829,7 +891,7 @@ class SilkPluginEngine(
                 else -> return "该条目缺少可用安装命令"
             }
         }
-        val res = privilegeBridge.executeCommand(cmd, settings.privilegeMode)
+        val res = bridge().executeCommand(cmd, settings.privilegeMode)
         return "[${res.usedChannel} · exit=${res.exitCode} · ${res.durationMs}ms]\n${res.output.take(1500)}"
     }
 
@@ -846,7 +908,7 @@ class SilkPluginEngine(
         if (catalog.isEmpty()) {
             return Result.failure(IllegalStateException("请先加载社区插件目录"))
         }
-        val candidates = preRankCandidates(catalog, query, excludeIds, limit = 40)
+        val candidates = withContext(Dispatchers.Default) { preRankCandidates(catalog, query, excludeIds, limit = 40) }
         if (candidates.isEmpty()) {
             return Result.success(emptyList())
         }
@@ -876,12 +938,9 @@ class SilkPluginEngine(
         val allExcluded = excludeIds + settings.customPlugins.map { it.id } + settings.enabledPlugins
 
         // Diverse popular pool across categories
-        val candidates = catalog
-            .asSequence()
-            .filter { it.id !in allExcluded }
-            .sortedByDescending { it.stars * 2 + it.downloads / 10 }
-            .take(50)
-            .toList()
+        val candidates = withContext(Dispatchers.Default) {
+            preRankCandidates(catalog, "", allExcluded, limit = 50, downloadWeight = 10)
+        }
 
         val prompt = buildString {
             appendLine("用户已安装插件：${installedNames.take(15).joinToString(", ").ifBlank { "无" }}")
@@ -925,7 +984,7 @@ class SilkPluginEngine(
             )
         )
 
-        return runCatching {
+        return runCatchingCancellable {
             val out = StringBuilder()
             transport.streamChat(pickerProvider, history).collect { chunk ->
                 if (chunk is StreamChunk.TextDelta) out.append(chunk.delta)
@@ -964,8 +1023,8 @@ class SilkPluginEngine(
     suspend fun runDiagnostics(settings: AppSettings): MarketDiagnosticsReport = withContext(Dispatchers.IO) {
         val state = _catalogState.value
         val diskBytes = computeDirBytes(pluginsRootDir)
-        val nodeProbe = privilegeBridge.executeCommand("command -v node || ls /data/data/com.termux/files/usr/bin/node 2>/dev/null || true", settings.privilegeMode)
-        val dshProbe = privilegeBridge.executeCommand("command -v dsh || ls /data/user/0/app.dsh.mobile/files/engine/bin/dsh 2>/dev/null || true", settings.privilegeMode)
+        val nodeProbe = bridge().executeCommand("command -v node || ls /data/data/com.termux/files/usr/bin/node 2>/dev/null || true", settings.privilegeMode)
+        val dshProbe = bridge().executeCommand("command -v dsh || ls /data/user/0/app.dsh.mobile/files/engine/bin/dsh 2>/dev/null || true", settings.privilegeMode)
         val nodePath = nodeProbe.output.lines().firstOrNull { it.startsWith("/") }?.trim()
         val dshPath = dshProbe.output.lines().firstOrNull { it.startsWith("/") }?.trim()
 
@@ -1012,7 +1071,7 @@ class SilkPluginEngine(
         )
     }
 
-    private fun downloadAndExtractNpmTarball(pkg: String, targetDir: File, region: String): Result<Int> = runCatching {
+    private suspend fun downloadAndExtractNpmTarball(pkg: String, targetDir: File, region: String): Result<Int> = runCatchingCancellable {
         val registries = if (region == "china") {
             listOf("https://registry.npmmirror.com", "https://mirrors.cloud.tencent.com/npm", "https://registry.npmjs.org")
         } else {
@@ -1036,14 +1095,14 @@ class SilkPluginEngine(
             .header("User-Agent", "SilkAgent/0.6 (Android)")
             .get()
             .build()
-        httpClient.newCall(req).execute().use { resp ->
+        httpClient.newCall(req).awaitMappedResponse { resp ->
             if (!resp.isSuccessful) error("tarball HTTP ${resp.code}")
             val stream = resp.body?.byteStream() ?: error("空流")
             extractTarGz(stream, targetDir)
         }
     }
 
-    private fun downloadAndExtractGitHubZip(
+    private suspend fun downloadAndExtractGitHubZip(
         owner: String,
         repo: String,
         subPath: String,
@@ -1059,19 +1118,19 @@ class SilkPluginEngine(
                 listOf(canonical)
             }
             for (url in candidates) {
-                val extracted = runCatching {
+                val extracted = runCatchingCancellable {
                     val req = Request.Builder()
                         .url(url)
                         .header("User-Agent", "SilkAgent/0.6 (Android)")
                         .get()
                         .build()
-                    httpClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) return@use 0
+                    httpClient.newCall(req).awaitMappedResponse { resp ->
+                        if (!resp.isSuccessful) return@awaitMappedResponse 0
                         val len = resp.body?.contentLength() ?: -1L
-                        if (len > 15L * 1024L * 1024L) return@use 0 // avoid huge monorepos
+                        if (len > 15L * 1024L * 1024L) return@awaitMappedResponse 0 // avoid huge monorepos
                         val ctype = resp.header("Content-Type").orEmpty()
-                        if (ctype.contains("text/html", ignoreCase = true)) return@use 0
-                        val stream = resp.body?.byteStream() ?: return@use 0
+                        if (ctype.contains("text/html", ignoreCase = true)) return@awaitMappedResponse 0
+                        val stream = resp.body?.byteStream() ?: return@awaitMappedResponse 0
                         extractZip(stream, targetDir, subPath)
                     }
                 }.getOrDefault(0)
@@ -1081,7 +1140,7 @@ class SilkPluginEngine(
         return 0
     }
 
-    private fun downloadKeyRawFilesFromGitHub(
+    private suspend fun downloadKeyRawFilesFromGitHub(
         owner: String,
         repo: String,
         subPath: String,
@@ -1110,19 +1169,19 @@ class SilkPluginEngine(
         return count
     }
 
-    private fun fetchTextWithFallback(urls: List<String>): String? {
+    private suspend fun fetchTextWithFallback(urls: List<String>): String? {
         for (url in urls) {
-            val text = runCatching {
+            val text = runCatchingCancellable {
                 val req = Request.Builder()
                     .url(url)
                     .header("User-Agent", "SilkAgent/0.6 (Android)")
                     .get()
                     .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
+                httpClient.newCall(req).awaitMappedResponse { resp ->
+                    if (!resp.isSuccessful) return@awaitMappedResponse null
                     val ctype = resp.header("Content-Type").orEmpty()
-                    if (ctype.contains("text/html", ignoreCase = true) && !url.endsWith(".html")) return@use null
-                    resp.body?.string()?.take(512_000)
+                    if (ctype.contains("text/html", ignoreCase = true) && !url.endsWith(".html")) return@awaitMappedResponse null
+                    resp.body?.charStream()?.use { it.readPrefix(512_000) }
                 }
             }.getOrNull()
             if (!text.isNullOrBlank()) return text
@@ -1141,6 +1200,7 @@ class SilkPluginEngine(
         npmPackage: String,
         capabilities: List<String>,
         dir: File,
+        destination: File,
     ): PluginInstallResult {
         val allFiles = dir.walkTopDown().maxDepth(4).filter { it.isFile }.toList()
         val detailLines = mutableListOf<String>()
@@ -1198,10 +1258,10 @@ class SilkPluginEngine(
                 appendLine(silkManifest!!.skillPrompt)
             }
             for (sf in skillFiles.take(2)) {
-                appendLine(sf.readText().take(2400))
+                appendLine(sf.bufferedReader().use { it.readPrefix(2400) })
             }
             if (isEmpty() && readmeFile != null) {
-                appendLine(readmeFile.readText().take(2000))
+                appendLine(readmeFile.bufferedReader().use { it.readPrefix(2000) })
             }
             if (isEmpty()) {
                 appendLine("插件 $fallbackName ($fallbackAuthor): $fallbackDesc")
@@ -1227,7 +1287,7 @@ class SilkPluginEngine(
                 else -> null
             }
             if (!binRel.isNullOrBlank()) {
-                val binFile = File(dir, binRel.removePrefix("./"))
+                val binFile = File(destination, binRel.removePrefix("./"))
                 shellTemplate = "node \"${binFile.absolutePath}\" {{input}}"
             }
         }
@@ -1268,7 +1328,7 @@ class SilkPluginEngine(
             kind = kind,
             sourceUrl = sourceUrl,
             npmPackage = npmPackage,
-            localPath = dir.absolutePath,
+            localPath = destination.absolutePath,
             skillContent = skillContent,
             slashCommand = slashCmd,
             httpMethod = silkManifest?.httpMethod ?: "GET",
@@ -1288,8 +1348,94 @@ class SilkPluginEngine(
     }
 
     companion object {
+        private const val MAX_CATALOG_BYTES = 32L * 1024 * 1024
         private val HEX_COLOR_REGEX = Regex("#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\\b")
         private val CSS_VAR_HEX_REGEX = Regex("--([a-zA-Z0-9_-]+)\\s*:\\s*(#[0-9a-fA-F]{3,6})")
+        private val CATALOG_TEST_JSON = Json { ignoreUnknownKeys = true; isLenient = true }
+
+        internal fun parseCatalogStreamForTesting(stream: InputStream, sourceLabel: String): MarketCatalogState =
+            parseCatalogStreamWithJson(stream, sourceLabel, CATALOG_TEST_JSON)
+
+        @OptIn(ExperimentalSerializationApi::class)
+        private fun parseCatalogStreamWithJson(
+            stream: InputStream,
+            sourceLabel: String,
+            parser: Json,
+        ): MarketCatalogState {
+            val doc = parser.decodeFromStream<RawCatalogDoc>(stream)
+            val rawPlugins = (doc.plugins ?: doc.data?.plugins).orEmpty()
+            val rawCats = doc.categories ?: doc.data?.categories ?: emptyMap()
+            val categories = LinkedHashMap<String, String>(MarketCatalogState.DEFAULT_CATEGORIES)
+            for ((key, value) in rawCats) {
+                val label = value.zh?.takeIf { it.isNotBlank() } ?: value.en?.takeIf { it.isNotBlank() } ?: key
+                categories[key] = label
+            }
+
+            val plugins = ArrayList<CommunityPluginEntry>(rawPlugins.size)
+            val seen = HashSet<String>(rawPlugins.size)
+            for (item in rawPlugins) {
+                val rawName = item.name.ifBlank { item.title }
+                if (rawName.isBlank()) continue
+                val repoUrl = item.url.ifBlank {
+                    (item.repository?.get("url") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                }
+                val owner = item.owner.ifBlank {
+                    extractGitHubOwnerRepo(repoUrl)?.first ?: item.title.substringBefore('/', "")
+                }
+                val id = buildPluginId(owner, rawName)
+                if (!seen.add(id)) continue
+
+                val npmName = item.npm?.trim().orEmpty()
+                plugins += CommunityPluginEntry(
+                    id = id,
+                    name = rawName,
+                    owner = owner.ifBlank { "community" },
+                    url = repoUrl,
+                    page = item.page.ifBlank { item.homepage },
+                    categories = extractCategories(item),
+                    descZh = item.description?.zh?.trim().orEmpty(),
+                    descEn = item.description?.en?.trim().orEmpty(),
+                    npm = npmName,
+                    version = item.version?.trim().orEmpty(),
+                    stars = item.stars.asIntOrNull()?.coerceAtLeast(0) ?: 0,
+                    downloads = item.downloads.asIntOrNull()?.coerceAtLeast(0) ?: 0,
+                    capabilities = item.capabilities ?: emptyList(),
+                    capabilityRedLines = item.capabilityRedLines ?: emptyList(),
+                    installCommand = item.install?.trim().orEmpty().ifBlank {
+                        when {
+                            npmName.isNotBlank() -> "dsh plugin --profile web add $npmName"
+                            repoUrl.isNotBlank() -> "dsh plugin --profile web add github:$owner/${rawName.substringBefore('#')}"
+                            else -> ""
+                        }
+                    },
+                    added = item.added?.trim().orEmpty(),
+                    sourceLabel = sourceLabel,
+                )
+            }
+            val declaredCount = (doc.count ?: doc.data?.count).asIntOrNull() ?: plugins.size
+            return MarketCatalogState(
+                plugins = plugins,
+                categories = categories,
+                totalCount = maxOf(declaredCount.coerceAtLeast(0), plugins.size),
+                updatedAt = doc.updated ?: doc.data?.updated.orEmpty(),
+                loadedFrom = sourceLabel,
+            )
+        }
+
+        private data class IndexedPlugin(
+            val entry: CommunityPluginEntry,
+            val normalizedName: String,
+            val normalizedDescription: String,
+        )
+
+        private data class SearchCandidate(val index: Int, val entry: CommunityPluginEntry, val score: Long)
+
+        private data class CatalogSearchIndex(
+            val source: List<CommunityPluginEntry>,
+            val entries: List<IndexedPlugin>,
+        )
+
+        @Volatile private var cachedSearchIndex: CatalogSearchIndex? = null
 
         private val SYNONYM_MAP: Map<String, List<String>> = mapOf(
             "主题" to listOf("theme", "skin", "dark", "light", "color", "外观", "皮肤", "配色"),
@@ -1539,7 +1685,7 @@ class SilkPluginEngine(
                 }
             }
             if (out.isEmpty()) {
-                item.metadata?.get("category")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { out += it }
+                (item.metadata?.get("category") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { out += it }
             }
             return out.distinct()
         }
@@ -1552,47 +1698,63 @@ class SilkPluginEngine(
             query: String,
             excludeIds: Set<String> = emptySet(),
             limit: Int = 50,
+            downloadWeight: Int = 20,
         ): List<CommunityPluginEntry> {
+            if (limit <= 0 || catalog.isEmpty()) return emptyList()
+            val index = cachedSearchIndex?.takeIf { it.source === catalog } ?: synchronized(this) {
+                cachedSearchIndex?.takeIf { it.source === catalog } ?: CatalogSearchIndex(
+                    source = catalog,
+                    entries = catalog.map { entry ->
+                        IndexedPlugin(
+                            entry = entry,
+                            normalizedName = entry.name.lowercase(Locale.ROOT),
+                            normalizedDescription = "${entry.descZh} ${entry.descEn} ${entry.owner} ${entry.categories.joinToString(" ")}".lowercase(Locale.ROOT),
+                        )
+                    },
+                ).also { cachedSearchIndex = it }
+            }
             val q = query.trim().lowercase(Locale.ROOT)
-            if (q.isEmpty()) {
-                return catalog.asSequence()
-                    .filter { it.id !in excludeIds }
-                    .sortedByDescending { it.stars * 2 + it.downloads / 20 }
-                    .take(limit)
-                    .toList()
-            }
-            val rawTokens = q.split(Regex("[\\s,，、/]+")).filter { it.isNotBlank() }
-            val expanded = LinkedHashSet<String>()
-            for (tok in rawTokens) {
-                expanded += tok
-                SYNONYM_MAP.forEach { (k, syns) ->
-                    if (tok.contains(k) || syns.any { tok.contains(it) }) {
-                        expanded += k
-                        expanded.addAll(syns)
+            val expanded = if (q.isBlank()) emptySet() else {
+                val tokens = q.split(Regex("[\\s,，、/]+")).filter { it.isNotBlank() }
+                LinkedHashSet<String>().apply {
+                    for (token in tokens) {
+                        add(token)
+                        SYNONYM_MAP.forEach { (key, synonyms) ->
+                            if (token.contains(key) || synonyms.any { token.contains(it) }) {
+                                add(key)
+                                addAll(synonyms)
+                            }
+                        }
                     }
                 }
             }
-
-            return catalog.asSequence()
-                .filter { it.id !in excludeIds }
-                .mapNotNull { entry ->
-                    val hayName = entry.name.lowercase(Locale.ROOT)
-                    val hayDesc = "${entry.descZh} ${entry.descEn} ${entry.owner} ${entry.categories.joinToString(" ")}".lowercase(Locale.ROOT)
-                    var score = 0
-                    if (hayName.contains(q)) score += 120
-                    if (hayDesc.contains(q)) score += 60
-                    for (t in expanded) {
-                        if (hayName.contains(t)) score += 35
-                        else if (hayDesc.contains(t)) score += 14
+            val weakestFirst = compareBy<SearchCandidate> { it.score }.thenByDescending { it.index }
+            val top = PriorityQueue(minOf(limit, catalog.size), weakestFirst)
+            index.entries.forEachIndexed { itemIndex, item ->
+                if (item.entry.id in excludeIds) return@forEachIndexed
+                val score = if (q.isBlank()) {
+                    item.entry.stars.toLong() * 2L + item.entry.downloads.toLong() / downloadWeight.coerceAtLeast(1)
+                } else {
+                    var value = 0L
+                    if (item.normalizedName.contains(q)) value += 120
+                    if (item.normalizedDescription.contains(q)) value += 60
+                    for (token in expanded) {
+                        if (item.normalizedName.contains(token)) value += 35
+                        else if (item.normalizedDescription.contains(token)) value += 14
                     }
-                    if (score == 0) return@mapNotNull null
-                    score += (entry.stars.coerceAtMost(5000) / 80) + (entry.downloads.coerceAtMost(50000) / 1000)
-                    entry to score
+                    if (value == 0L) return@forEachIndexed
+                    value + item.entry.stars.coerceIn(0, 5000) / 80L + item.entry.downloads.coerceIn(0, 50_000) / 1000L
                 }
-                .sortedByDescending { it.second }
-                .take(limit)
-                .map { it.first }
-                .toList()
+                val candidate = SearchCandidate(itemIndex, item.entry, score)
+                if (top.size < limit) {
+                    top += candidate
+                } else if (weakestFirst.compare(candidate, top.peek()) > 0) {
+                    top.poll()
+                    top += candidate
+                }
+            }
+            return top.sortedWith(compareByDescending<SearchCandidate> { it.score }.thenBy { it.index })
+                .map { it.entry }
         }
 
         fun parseAiRecommendations(
@@ -1639,7 +1801,7 @@ class SilkPluginEngine(
                 }
             }
 
-            val cssText = cssFiles.take(4).joinToString("\n") { runCatching { it.readText().take(64_000) }.getOrDefault("") }
+            val cssText = cssFiles.take(4).joinToString("\n") { runCatching { it.bufferedReader().use { reader -> reader.readPrefix(64_000) } }.getOrDefault("") }
             return compileThemeFromCss(pluginId, name, author, description, cssText)
         }
 
@@ -1764,7 +1926,7 @@ class SilkPluginEngine(
                     val isRegularFile = typeFlag == '0' || typeFlag == '\u0000'
                     if (isRegularFile && stripped.isNotBlank() && size in 0..(4L * 1024L * 1024L)) {
                         val outFile = File(targetDir, stripped)
-                        if (outFile.canonicalPath.startsWith(canonRoot)) {
+                        if (outFile.canonicalPath.startsWith(canonRoot + File.separator)) {
                             outFile.parentFile?.mkdirs()
                             FileOutputStream(outFile).use { fos ->
                                 copyExact(gis, fos, size)
@@ -1807,10 +1969,10 @@ class SilkPluginEngine(
                         }
                         if (relative.isNotBlank() && !relative.contains("node_modules/")) {
                             val outFile = File(targetDir, relative)
-                            if (outFile.canonicalPath.startsWith(canonRoot)) {
+                            if (outFile.canonicalPath.startsWith(canonRoot + File.separator)) {
                                 outFile.parentFile?.mkdirs()
                                 FileOutputStream(outFile).use { fos ->
-                                    zis.copyTo(fos, bufferSize = 16 * 1024)
+                                    zis.copyToLimited(fos, 16L * 1024 * 1024)
                                 }
                                 extracted++
                             }

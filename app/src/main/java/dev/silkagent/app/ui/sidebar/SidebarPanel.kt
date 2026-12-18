@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -27,6 +30,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
@@ -176,6 +180,8 @@ fun SidebarPanel(
             .fillMaxHeight()
             .background(palette.sidebar)
             .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
             .padding(horizontal = 13.dp, vertical = 12.dp),
     ) {
         // Brand row
@@ -218,13 +224,13 @@ fun SidebarPanel(
             }
             IconButton(
                 onClick = onCollapseSidebar,
-                modifier = Modifier.size(28.dp),
+                modifier = Modifier.size(36.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.ViewSidebar,
                     contentDescription = "折叠侧边栏",
                     tint = palette.textSecondary,
-                    modifier = Modifier.size(17.dp),
+                    modifier = Modifier.size(19.dp),
                 )
             }
         }
@@ -237,7 +243,7 @@ fun SidebarPanel(
             shape = RoundedCornerShape(10.dp),
             color = palette.settingsCard,
             border = BorderStroke(0.8.dp, palette.settingsCardBorder),
-            modifier = Modifier.fillMaxWidth().height(36.dp).moPressScale(),
+            modifier = Modifier.fillMaxWidth().height(42.dp).moPressScale(),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -248,7 +254,7 @@ fun SidebarPanel(
                     imageVector = Icons.Rounded.AddCircleOutline,
                     contentDescription = null,
                     tint = palette.textSecondary,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(16.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
@@ -343,24 +349,24 @@ fun SidebarPanel(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
                     onClick = { showSearch = !showSearch },
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = "搜索会话",
                         tint = if (showSearch || searchQuery.isNotEmpty()) palette.accent else palette.textMuted,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
                 IconButton(
                     onClick = { showNewWorkspaceDialog = true },
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.CreateNewFolder,
                         contentDescription = "新建工作区",
                         tint = palette.textMuted,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -374,14 +380,14 @@ fun SidebarPanel(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    modifier = Modifier.heightIn(min = 40.dp).padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = null,
                         tint = palette.textMuted,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(15.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Box(modifier = Modifier.weight(1f)) {
@@ -397,6 +403,22 @@ fun SidebarPanel(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    if (searchQuery.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .clickable { onSearchChange("") },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "清除搜索",
+                                tint = palette.textMuted,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -407,15 +429,31 @@ fun SidebarPanel(
             contentPadding = PaddingValues(vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
+            if (searchQuery.isNotBlank() && sessions.isEmpty()) {
+                item(key = "empty_search") {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "未找到匹配「${searchQuery.trim()}」的会话",
+                            color = palette.textMuted,
+                            fontSize = 12.5.sp,
+                        )
+                    }
+                }
+            }
             for ((wsName, wsSessions) in groupedSessions) {
+                if (searchQuery.isNotBlank() && wsSessions.isEmpty()) continue
                 val isCollapsed = collapsedMap[wsName] == true
                 item(key = "ws_header_$wsName") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 38.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { collapsedMap[wsName] = !isCollapsed }
-                            .padding(start = 6.dp, end = 2.dp, top = 7.dp, bottom = 5.dp),
+                            .padding(start = 6.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -428,7 +466,7 @@ fun SidebarPanel(
                                 imageVector = Icons.Rounded.FolderOpen,
                                 contentDescription = null,
                                 tint = palette.textSecondary,
-                                modifier = Modifier.size(15.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                             Text(
                                 text = wsName,
@@ -441,13 +479,13 @@ fun SidebarPanel(
                         }
                         IconButton(
                             onClick = { onNewChat(wsName) },
-                            modifier = Modifier.size(26.dp),
+                            modifier = Modifier.size(36.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = "在 $wsName 新建会话",
                                 tint = palette.textMuted,
-                                modifier = Modifier.size(14.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
@@ -460,25 +498,27 @@ fun SidebarPanel(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 42.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (selected) palette.surfaceHover else palette.sidebar.copy(alpha = 0f))
                                 .clickable { onSelectSession(session.id) }
-                                .padding(start = 10.dp, end = 2.dp, top = 7.5.dp, bottom = 7.5.dp),
+                                .padding(start = 6.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(5.5.dp)
-                                    .clip(CircleShape)
+                                    .width(3.dp)
+                                    .height(18.dp)
+                                    .clip(RoundedCornerShape(2.dp))
                                     .background(
                                         when {
                                             runningHere -> palette.success
                                             selected -> palette.accent
-                                            else -> palette.warning.copy(alpha = 0.7f)
+                                            else -> palette.sidebar.copy(alpha = 0f)
                                         }
                                     ),
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(7.dp))
                             Text(
                                 text = session.title,
                                 color = if (selected) palette.textPrimary else palette.textSecondary,
@@ -490,24 +530,24 @@ fun SidebarPanel(
                             )
                             IconButton(
                                 onClick = { onTogglePin(session) },
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier.size(34.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.PushPin,
                                     contentDescription = "置顶会话",
                                     tint = if (session.pinned) palette.accent else palette.textMuted.copy(alpha = 0.45f),
-                                    modifier = Modifier.size(13.dp),
+                                    modifier = Modifier.size(15.dp),
                                 )
                             }
                             IconButton(
                                 onClick = { onDeleteSession(session.id) },
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier.size(34.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.DeleteOutline,
                                     contentDescription = "删除会话",
                                     tint = palette.textMuted.copy(alpha = 0.55f),
-                                    modifier = Modifier.size(14.dp),
+                                    modifier = Modifier.size(16.dp),
                                 )
                             }
                         }
@@ -519,10 +559,11 @@ fun SidebarPanel(
         HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Bottom account / provider status row
+        // Bottom account / provider status row (explicitly distinguishes configured vs online)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 44.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .clickable(onClick = onOpenSettings)
                 .padding(horizontal = 8.dp, vertical = 9.dp),
@@ -533,11 +574,11 @@ fun SidebarPanel(
                 imageVector = Icons.Rounded.PersonOutline,
                 contentDescription = null,
                 tint = palette.textSecondary,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(19.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (apiKeyConfigured) "已接入 $providerName" else "配置模型服务商",
+                    text = if (apiKeyConfigured) "已配置 · $providerName" else "未配置模型服务商",
                     color = palette.textPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -549,7 +590,7 @@ fun SidebarPanel(
                 modifier = Modifier
                     .size(7.dp)
                     .clip(CircleShape)
-                    .background(if (apiKeyConfigured) palette.success else palette.warning),
+                    .background(if (apiKeyConfigured) palette.accent else palette.warning),
             )
         }
     }
@@ -567,10 +608,11 @@ private fun SidebarNavRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 42.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(if (selected) palette.settingsNavActiveBg else palette.sidebar.copy(alpha = 0f))
             .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 8.dp),
+            .padding(horizontal = 9.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -582,7 +624,7 @@ private fun SidebarNavRow(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (selected) palette.settingsNavActiveIcon else palette.textSecondary,
-                modifier = Modifier.size(15.5.dp),
+                modifier = Modifier.size(17.dp),
             )
             Text(
                 text = label,

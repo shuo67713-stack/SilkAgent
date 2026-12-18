@@ -1,10 +1,16 @@
 package dev.silkagent.app.ui.chat
 
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import dev.silkagent.app.core.database.ChatDraft
 import dev.silkagent.app.core.database.ChatRepository
+import dev.silkagent.app.core.database.draftKey
 import dev.silkagent.app.core.kernel.KernelMetrics
 import dev.silkagent.app.core.kernel.KernelToolBus
 import dev.silkagent.app.core.kernel.LocalPortService
@@ -22,6 +28,7 @@ import dev.silkagent.app.core.model.AttachmentKind
 import dev.silkagent.app.core.model.ChatAttachment
 import dev.silkagent.app.core.model.ChatMessage
 import dev.silkagent.app.core.model.ChatSession
+import dev.silkagent.app.core.model.MarketIndexSource
 import dev.silkagent.app.core.model.MemoryNote
 import dev.silkagent.app.core.model.MessageRole
 import dev.silkagent.app.core.model.ModelCatalogHelper
@@ -41,19 +48,237 @@ import dev.silkagent.app.core.privilege.PrivilegeStatus
 import dev.silkagent.app.core.settings.SettingsStore
 import dev.silkagent.app.core.transport.AgentTransport
 import dev.silkagent.app.core.transport.ConnectionProbeResult
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.util.UUID
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+internal class SettingsProblem(val guidance: String) : IllegalStateException(guidance)
+
+internal data class MarketRoute(val region: String, val sources: List<MarketIndexSource>)
+internal fun AppSettings.marketRoute() = MarketRoute(marketRegion, marketSources)
+
+// Keep only the affected setting names, never a failed transform or an old credential.
+// A successful theme edit must not acknowledge a failed channel switch or revocation.
+private fun protectedChanges(before: AppSettings, after: AppSettings): Set<String> = buildSet {
+    if (before.activeChannelId != after.activeChannelId || before.provider != after.provider) add("模型渠道")
+    if (before.permissionMode != after.permissionMode) add("审批模式")
+    if (before.privilegeMode != after.privilegeMode) add("权限通道")
+    if (before.marketRoute() != after.marketRoute()) add("市场来源")
+    if (before.sshHosts != after.sshHosts) add("远程主机")
+    for (id in before.enabledPlugins - after.enabledPlugins) add("插件/$id")
+    if (before.customPlugins != after.customPlugins) {
+        for (old in before.customPlugins) {
+            if (old.id in before.enabledPlugins && old !in after.customPlugins) add("插件/${old.id}")
+        }
+    }
+}
+
+internal class SettingsAccess(
+    private val read: suspend () -> AppSettings,
+    private val write: suspend ((AppSettings) -> AppSettings) -> Unit,
+) {
+    private val lock = Mutex()
+    private val failed = mutableSetOf<String>()
+
+    private fun checkSaved(market: Boolean, execution: Boolean) {
+        val affected = failed.firstOrNull {
+            when (it) {
+                "市场来源" -> market
+                "远程主机" -> execution
+                else -> execution || (market && it.startsWith("插件/"))
+            }
+        } ?: return
+        val label = if (affected.startsWith("插件/")) "插件停用或卸载" else affected
+        throw SettingsProblem("${label}未保存，请在设置中重新操作并保存后再试")
+    }
+
+    suspend fun latestSettings(market: Boolean = false, execution: Boolean = true): AppSettings = lock.withLock {
+        checkSaved(market, execution)
+        try {
+            read()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            throw SettingsProblem("读取设置失败，请检查存储空间后重试")
+        }
+    }
+
+    suspend fun saveSettings(
+        channelSelection: Boolean = false,
+        installing: Boolean = false,
+        transform: (AppSettings) -> AppSettings,
+    ) = lock.withLock {
+        if (installing) checkSaved(market = true, execution = false)
+        var changes = if (channelSelection) setOf("模型渠道") else emptySet()
+        try {
+            write { previous ->
+                transform(previous).also { next -> changes = changes + protectedChanges(previous, next) }
+            }
+            failed.removeAll(changes)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (problem: SettingsProblem) {
+            // Optimistic validation rejected stale input before a write was attempted.
+            throw problem
+        } catch (_: Exception) {
+            failed.addAll(changes)
+            if (changes.isNotEmpty()) checkSaved(market = true, execution = true)
+            throw SettingsProblem("设置保存失败，已保留原设置，请检查存储空间后重试")
+        }
+    }
+}
+
+internal fun mergeTimeline(
+    stored: List<ChatMessage>, pending: Map<String, ChatMessage>, sessionId: String?,
+    storedIds: Set<String> = stored.mapTo(HashSet()) { it.id },
+): List<ChatMessage> {
+    val extras = pending.values.filter { it.sessionId == sessionId && it.id !in storedIds }
+    if (extras.isEmpty()) return stored
+    // A streamed frame only replaces the short suffix. Avoid copying every
+    // persisted message reference into another list on each 32 ms update.
+    return object : AbstractList<ChatMessage>(), RandomAccess {
+        override val size = stored.size + extras.size
+        override fun get(index: Int) = if (index < stored.size) stored[index] else extras[index - stored.size]
+    }
+}
+
+internal fun remainingDraft(draft: ChatDraft, sentText: String, sent: List<ChatAttachment>) = ChatDraft(
+    text = if (draft.text.trim() == sentText.trim()) "" else draft.text,
+    attachments = draft.attachments.filterNot { file -> sent.any { it.id == file.id } },
+)
+
+internal fun regenerationHistory(stored: List<ChatMessage>): List<ChatMessage> =
+    stored.take(stored.indexOfLast { it.role == MessageRole.USER } + 1)
+
+internal fun toolTaskId(user: ChatMessage, callId: String): String = UUID.nameUUIDFromBytes(
+    "${user.sessionId}\u0000${user.id}\u0000$callId".toByteArray(),
+).toString()
+
+internal fun composeUserText(prompt: String, files: List<ChatAttachment>): String = buildString {
+    append(prompt.ifBlank { "请分析我附加的图片或文件内容。" })
+    for (file in files) if (file.kind == AttachmentKind.TEXT_FILE) {
+        append("\n\n<附件 文件名=\"${file.name}\">\n")
+        append(file.data)
+        append("\n</附件>")
+    }
+    val images = files.filter { it.kind == AttachmentKind.IMAGE }
+    if (images.isNotEmpty()) append("\n\n[已附带 ${images.size} 张图片: ${images.joinToString(", ") { it.name }}]")
+}
+
+private fun estimateTokenCount(chars: Int): Int = if (chars <= 0) 0 else (chars / 2.6f).toInt().coerceAtLeast(1)
+
+/** One writer per round. Frame throttling must never throttle persistence. */
+internal class ReplyBuffer(private val sessionId: String, private val clock: () -> Long = System::nanoTime) {
+    val id = UUID.randomUUID().toString()
+    private val createdAt = System.currentTimeMillis()
+    private val start = clock()
+    private var lastEmit = start
+    private var reasoningStart: Long? = null
+    private var reasoningMs = 0L
+    private val content = StringBuilder()
+    private val reasoning = StringBuilder()
+    private val tools = linkedMapOf<String, ToolCallItem>()
+    private val arguments = mutableMapOf<String, StringBuilder>()
+    val hasOutput get() = content.isNotEmpty() || reasoning.isNotEmpty() || tools.isNotEmpty()
+
+    fun accept(chunk: StreamChunk): Boolean {
+        val now = clock()
+        when (chunk) {
+            is StreamChunk.TextDelta -> content.append(chunk.delta)
+            is StreamChunk.ReasoningDelta -> {
+                if (reasoningStart == null) reasoningStart = now
+                reasoning.append(chunk.delta)
+                reasoningMs = (now - (reasoningStart ?: now)) / 1_000_000L
+            }
+            is StreamChunk.ToolCallDelta -> {
+                val name = chunk.name.ifBlank { tools[chunk.id]?.name ?: "工具调用" }
+                tools[chunk.id] = ToolCallItem(chunk.id, name, status = "pending")
+                arguments.getOrPut(chunk.id) { StringBuilder() }.append(chunk.argumentsDelta)
+            }
+            StreamChunk.Done -> Unit
+        }
+        if (now - lastEmit < 32_000_000L && chunk != StreamChunk.Done) return false
+        lastEmit = now
+        return true
+    }
+
+    fun calls(): List<ToolCallItem> = tools.values.map { call ->
+        val args = arguments[call.id]
+        if (args == null) call else call.copy(arguments = args.toString())
+    }
+
+    fun complete(call: ToolCallItem) {
+        tools[call.id] = call
+        arguments.remove(call.id)
+    }
+
+    fun failure(reason: String): ChatMessage {
+        if (content.isEmpty()) content.append("请求失败：$reason") else content.append("\n\n[已中断：$reason]")
+        return snapshot(streaming = false).copy(isError = true)
+    }
+
+    fun snapshot(streaming: Boolean): ChatMessage {
+        val elapsed = ((clock() - start) / 1_000_000L).coerceAtLeast(1L)
+        val tokens = estimateTokenCount(content.length + reasoning.length)
+        return ChatMessage(
+            id = id, sessionId = sessionId, role = MessageRole.ASSISTANT,
+            content = content.toString(), reasoning = reasoning.toString(),
+            reasoningDurationMs = reasoningMs, totalDurationMs = elapsed,
+            tokensPerSec = if (elapsed >= 150) tokens * 1000f / elapsed else 0f,
+            toolCalls = calls().map { if (!streaming && it.status == "pending") it.copy(status = "cancelled") else it },
+            isStreaming = streaming, createdAt = createdAt,
+        )
+    }
+}
+
+/** Finalize exactly once; persistence errors are not new transport errors. */
+internal suspend fun collectRound(
+    buffer: ReplyBuffer,
+    persist: suspend (ChatMessage?) -> Unit,
+    collect: suspend () -> Unit,
+): ChatMessage {
+    val finished = try {
+        collect()
+        buffer.snapshot(streaming = false)
+    } catch (ce: CancellationException) {
+        withContext(NonCancellable) {
+            persist(if (buffer.hasOutput) buffer.snapshot(streaming = false) else null)
+        }
+        throw ce
+    } catch (e: Exception) {
+        buffer.failure(e.message ?: "网络或工具异常")
+    }
+    withContext(NonCancellable) { persist(finished) }
+    return finished
+}
 
 @Immutable
 data class ChatUiState(
@@ -73,6 +298,7 @@ data class ChatUiState(
     val deviceSnapshot: DeviceSnapshot? = null,
     val terminalLogs: List<Pair<String, CommandExecResult>> = emptyList(),
     val sshLogs: List<Pair<String, CommandExecResult>> = emptyList(),
+    val draftField: TextFieldState = TextFieldState(),
     val pendingAttachments: List<ChatAttachment> = emptyList(),
     val pendingApproval: PendingToolApproval? = null,
     val discoveredLocalServices: List<LocalPortService> = emptyList(),
@@ -92,32 +318,72 @@ class ChatViewModel(
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
-    private val activeSessionId = MutableStateFlow<String?>(null)
-    private val activeWorkspace = MutableStateFlow("默认工作区")
+    // Slot identity survives the first insert (null -> real id). All writes and
+    // callbacks keep their original slot even if the user navigates elsewhere.
+    private class Slot(id: String?, val workspace: String) {
+        val session = MutableStateFlow(id)
+        val key get() = draftKey(session.value, workspace)
+        val field = TextFieldState()
+        val files = MutableStateFlow<List<ChatAttachment>>(emptyList())
+        val approval = MutableStateFlow<PendingToolApproval?>(null)
+        var decision: CompletableDeferred<Boolean>? = null
+        val running = MutableStateFlow(false)
+        val overlay = MutableStateFlow<Map<String, ChatMessage>>(emptyMap())
+        var turn: Job? = null
+        var watcher: Job? = null
+        var saved: ChatDraft? = null
+        var unsavedReply: ChatMessage? = null
+        var deleted = false
+        val draftLock = Mutex()
+        fun draft() = ChatDraft(field.text.toString(), files.value)
+    }
+
+    private val active = MutableStateFlow(Slot(null, "默认工作区"))
+    private val slots = mutableMapOf(active.value.key to active.value)
+    private val settingsAccess = SettingsAccess(
+        read = { withContext(Dispatchers.Default) { settingsStore.settingsFlow.first() } },
+        write = settingsStore::updateSettings,
+    )
     private val activeTab = MutableStateFlow(WorkspaceViewTab.CHAT)
-    private val liveStreamingMessage = MutableStateFlow<ChatMessage?>(null)
     private val bannerMessage = MutableStateFlow<String?>(null)
     private val privilegeStatus = MutableStateFlow(PrivilegeStatus())
     private val deviceSnapshot = MutableStateFlow<DeviceSnapshot?>(null)
     private val terminalLogs = MutableStateFlow<List<Pair<String, CommandExecResult>>>(emptyList())
     private val sshLogs = MutableStateFlow<List<Pair<String, CommandExecResult>>>(emptyList())
-    private val pendingAttachments = MutableStateFlow<List<ChatAttachment>>(emptyList())
-    private val pendingApproval = MutableStateFlow<PendingToolApproval?>(null)
     private val discoveredLocalServices = MutableStateFlow<List<LocalPortService>>(emptyList())
-
-    private var approvalDeferred: CompletableDeferred<Boolean>? = null
-    private var streamJob: Job? = null
 
     private val sessionsFlow = searchQuery.flatMapLatest { q ->
         repository.observeSessions(q)
     }
 
-    private val dbMessagesFlow = activeSessionId.flatMapLatest { id ->
-        if (id == null) flowOf(emptyList()) else repository.observeMessages(id)
-    }
-
-    private val tasksFlow = activeSessionId.flatMapLatest { id ->
-        if (id == null) flowOf(emptyList()) else repository.observeTasks(id)
+    // Switch the entire timeline atomically. Independent flatMapLatest streams
+    // would let combine pair B's header with A's last messages/tasks/approval.
+    private val conversation = active.flatMapLatest { slot ->
+        slot.session.flatMapLatest { sid ->
+            val history = if (sid == null) flowOf(emptyList<ChatMessage>()) else
+                repository.observeMessages(sid).onStart { emit(emptyList()) }
+            val tasks = if (sid == null) flowOf(emptyList<SessionTaskItem>()) else
+                repository.observeTasks(sid).onStart { emit(emptyList()) }
+            val indexed = history.map { rows ->
+                Triple(rows, rows.mapTo(HashSet()) { it.id }, Totals().including(rows))
+            }
+            val messages = combine(indexed, slot.overlay) { (stored, ids, totals), pending ->
+                val merged = mergeTimeline(stored, pending, sid, ids)
+                // Acknowledge by id only after this collector has seen the Room row.
+                val acknowledged = pending.keys.filter { it in ids }
+                if (acknowledged.isNotEmpty()) slot.overlay.update { it - acknowledged }
+                Timeline(merged, totals.including(merged, from = stored.size))
+            }
+            val controls = combine(slot.files, slot.approval, slot.running) { files, approval, running ->
+                Controls(files, approval, running)
+            }
+            combine(messages, tasks, controls) { list, board, controlsState ->
+                Conversation(sid, slot.workspace, slot.field, list, board, controlsState)
+            }.catch {
+                bannerMessage.value = "读取会话失败，未清除本地数据，请稍后重试"
+                emit(Conversation(sid, slot.workspace, slot.field, Timeline(emptyList(), Totals()), emptyList(), Controls()))
+            }
+        }
     }
 
     private val systemStateFlow = combine(
@@ -130,67 +396,48 @@ class ChatViewModel(
         SystemBundle(metrics, priv, snap, tLogs, sLogs)
     }
 
-    private val interactiveFlow = combine(
-        pendingAttachments,
-        pendingApproval,
-        discoveredLocalServices,
-        pluginEngine.catalogState,
-    ) { atts, appr, locals, catalog ->
-        InteractiveBundle(atts, appr, locals, catalog)
-    }
-
     val uiState: StateFlow<ChatUiState> = combine(
-        sessionsFlow,
-        activeSessionId,
-        activeWorkspace,
+        sessionsFlow.catch {
+            bannerMessage.value = "读取会话列表失败，请稍后重试"
+            emit(emptyList())
+        },
+        conversation,
         activeTab,
-        dbMessagesFlow,
-        tasksFlow,
-        liveStreamingMessage,
         settingsStore.settingsFlow,
         searchQuery,
         bannerMessage,
         systemStateFlow,
-        interactiveFlow,
+        discoveredLocalServices,
+        pluginEngine.catalogState,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val sessions = values[0] as List<ChatSession>
-        val activeId = values[1] as String?
-        val workspace = values[2] as String
-        val requestedTab = values[3] as WorkspaceViewTab
+        val chat = values[1] as Conversation
+        val requestedTab = values[2] as WorkspaceViewTab
+        val settings = values[3] as AppSettings
+        val query = values[4] as String
+        val banner = values[5] as String?
+        val sys = values[6] as SystemBundle
         @Suppress("UNCHECKED_CAST")
-        val persisted = values[4] as List<ChatMessage>
-        @Suppress("UNCHECKED_CAST")
-        val tasks = values[5] as List<SessionTaskItem>
-        val live = values[6] as ChatMessage?
-        val settings = values[7] as AppSettings
-        val query = values[8] as String
-        val banner = values[9] as String?
-        val sys = values[10] as SystemBundle
-        val inter = values[11] as InteractiveBundle
+        val locals = values[7] as List<LocalPortService>
+        val catalog = values[8] as MarketCatalogState
 
         kernel.updateActivePluginCount(settings.enabledPlugins.size)
         val visibleTabs = SilkPluginCatalog.visibleTabs(settings.enabledPlugins)
         val effectiveTab = if (requestedTab in visibleTabs) requestedTab else WorkspaceViewTab.CHAT
 
-        val mergedMessages = if (live != null && live.sessionId == activeId) {
-            persisted.filterNot { it.id == live.id } + live
-        } else {
-            persisted
-        }
-
-        val telemetry = computeTelemetry(mergedMessages, settings)
+        val telemetry = computeTelemetry(chat.timeline.totals, settings)
 
         ChatUiState(
             sessions = sessions,
-            activeSessionId = activeId,
-            activeWorkspace = workspace,
+            activeSessionId = chat.id,
+            activeWorkspace = chat.workspace,
             activeTab = effectiveTab,
             visibleTabs = visibleTabs,
-            messages = mergedMessages,
-            tasks = tasks,
+            messages = chat.timeline.messages,
+            tasks = chat.tasks,
             telemetry = telemetry,
-            isStreaming = live != null && live.isStreaming,
+            isStreaming = chat.controls.running,
             searchQuery = query,
             settings = settings,
             kernelMetrics = sys.metrics,
@@ -198,19 +445,21 @@ class ChatViewModel(
             deviceSnapshot = sys.snap,
             terminalLogs = sys.terminalLogs,
             sshLogs = sys.sshLogs,
-            pendingAttachments = inter.attachments,
-            pendingApproval = inter.approval,
-            discoveredLocalServices = inter.localServices,
-            marketCatalog = inter.catalog,
+            draftField = chat.field,
+            pendingAttachments = chat.controls.files,
+            pendingApproval = chat.controls.approval,
+            discoveredLocalServices = locals,
+            marketCatalog = catalog,
             bannerMessage = banner,
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = ChatUiState(),
+        initialValue = ChatUiState(draftField = active.value.field),
     )
 
     init {
+        watchDraft(active.value)
         refreshPrivilegeStatus()
     }
 
@@ -222,96 +471,191 @@ class ChatViewModel(
         activeTab.value = tab
     }
 
-    fun selectSession(sessionId: String) {
-        if (activeSessionId.value == sessionId) {
-            activeTab.value = WorkspaceViewTab.CHAT
-            return
+    private fun launchChecked(failure: String, block: suspend () -> Unit) = viewModelScope.launch {
+        try {
+            block()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            bannerMessage.value = failure
         }
-        val target = uiState.value.sessions.firstOrNull { it.id == sessionId }
-        if (target != null) {
-            activeWorkspace.value = target.workspace
-        }
-        activeSessionId.value = sessionId
-        activeTab.value = WorkspaceViewTab.CHAT
     }
 
-    fun createNewSession(workspace: String = activeWorkspace.value) {
-        stopGeneration()
-        activeWorkspace.value = workspace
-        activeSessionId.value = null
+    // Called under draftLock. An initial empty field is not a write: never wipe a
+    // stored draft before its first read completes, even on rapid A/B/A switches.
+    private suspend fun Slot.restore() {
+        if (saved != null) return
+        val stored = repository.loadDraft(key)
+        // Never turn a newly typed message into an old slash command when
+        // restoring a slow draft. The current editor wins if it was already used.
+        if (stored.text.isNotEmpty() && field.text.isEmpty()) field.setTextAndPlaceCursorAtEnd(stored.text)
+        files.value = stored.attachments
+        saved = stored
+    }
+
+    private suspend fun Slot.flush() = draftLock.withLock {
+        if (deleted) return@withLock
+        restore()
+        val current = draft()
+        if (saved != current) {
+            repository.saveDraft(key, current, saved?.attachments != current.attachments)
+            saved = current
+        }
+    }
+
+    private fun watchDraft(slot: Slot) {
+        slot.watcher = launchChecked("草稿读取或保存失败，请保留输入并重试") {
+            try {
+                slot.flush()
+                snapshotFlow { slot.field.text.toString() }.collectLatest {
+                    delay(250)
+                    try {
+                        slot.flush()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        bannerMessage.value = "草稿保存失败，请检查存储空间"
+                    }
+                }
+            } finally {
+                // Flush a pending debounce on normal ViewModel disposal. A hard
+                // process kill can only restore the most recent committed draft.
+                if (slot === active.value && slot.saved != null) withContext(NonCancellable) { slot.flush() }
+            }
+        }
+    }
+
+    private fun releaseIfIdle(slot: Slot) {
+        if (active.value !== slot && slot.turn == null && slot.unsavedReply == null &&
+            slot.saved == slot.draft() && !slot.draftLock.isLocked) {
+            slots.remove(slot.key, slot)
+        }
+    }
+
+    private fun switchTo(sid: String?, workspace: String) {
         activeTab.value = WorkspaceViewTab.CHAT
+        val previous = active.value
+        val next = slots.getOrPut(draftKey(sid, workspace)) { Slot(sid, workspace) }
+        if (previous === next || next.deleted) return
+        active.value = next
+        previous.watcher?.cancel()
         bannerMessage.value = null
+        watchDraft(next)
+        launchChecked("上个会话的草稿尚未保存") {
+            previous.flush()
+            releaseIfIdle(previous)
+        }
+    }
+
+    fun selectSession(sessionId: String) {
+        val target = uiState.value.sessions.firstOrNull { it.id == sessionId }
+        switchTo(sessionId, target?.workspace ?: active.value.workspace)
+    }
+
+    fun createNewSession(workspace: String = active.value.workspace) {
+        if (active.value.session.value == null) stopGeneration()
+        switchTo(null, workspace)
     }
 
     fun renameActiveSession(newTitle: String) {
-        val sid = activeSessionId.value ?: return
+        val sid = active.value.session.value ?: return
         val clean = newTitle.trim()
         if (clean.isEmpty()) return
-        viewModelScope.launch {
+        launchChecked("重命名失败") {
             repository.updateSessionTitle(sid, clean, System.currentTimeMillis())
         }
     }
 
     fun togglePin(session: ChatSession) {
-        viewModelScope.launch {
+        launchChecked("更新置顶失败") {
             repository.togglePin(session.id, !session.pinned)
         }
     }
 
     fun deleteSession(sessionId: String) {
-        viewModelScope.launch {
-            if (activeSessionId.value == sessionId) {
-                stopGeneration()
-                activeSessionId.value = null
+        val key = draftKey(sessionId, "")
+        val slot = slots.getOrPut(key) { Slot(sessionId, active.value.workspace) }
+        if (slot.deleted) return
+        slot.deleted = true
+        slot.turn?.cancel()
+        if (active.value === slot) switchTo(null, slot.workspace)
+        launchChecked("会话删除失败，请稍后重试") {
+            try {
+                slot.turn?.join()
+                slot.draftLock.withLock { repository.deleteSession(sessionId) }
+                slots.remove(key, slot)
+            } catch (e: Exception) {
+                slot.deleted = false
+                throw e
             }
-            repository.deleteSession(sessionId)
         }
     }
 
-    fun addAttachment(attachment: ChatAttachment) {
-        pendingAttachments.value = (pendingAttachments.value + attachment).take(6)
+    fun addAttachment(attachment: ChatAttachment) = addAttachment(attachment, active.value.session.value)
+
+    fun addAttachment(attachment: ChatAttachment, sessionId: String?) {
+        val slot = active.value
+        if (sessionId != slot.session.value || slot.deleted) {
+            bannerMessage.value = "会话已切换，附件未加入；请在原会话重新选择"
+            return
+        }
+        launchChecked("无法保存附件，请检查存储空间") {
+            slot.draftLock.withLock {
+                if (slot.deleted) return@launchChecked
+                slot.restore()
+                if (slot.files.value.size >= 6) {
+                    bannerMessage.value = "每条消息最多附加 6 个文件"
+                    return@launchChecked
+                }
+                slot.files.value += attachment
+            }
+            slot.flush()
+        }
     }
 
     fun removeAttachment(id: String) {
-        pendingAttachments.value = pendingAttachments.value.filterNot { it.id == id }
+        val slot = active.value
+        slot.files.value = slot.files.value.filterNot { it.id == id }
+        launchChecked("附件列表保存失败") { slot.flush() }
     }
 
     fun resolveToolApproval(approved: Boolean) {
-        pendingApproval.value = null
-        approvalDeferred?.complete(approved)
-        approvalDeferred = null
+        val slot = active.value
+        if (slot.approval.value !== uiState.value.pendingApproval) return
+        slot.decision?.complete(approved)
     }
 
     fun addTask(title: String) {
         val clean = title.trim()
         if (clean.isEmpty()) return
-        viewModelScope.launch {
-            addTaskInternal(clean)
-        }
+        val slot = active.value
+        launchChecked("添加任务失败，请检查存储空间") { addLocalTask(slot, clean) }
     }
 
-    private suspend fun addTaskInternal(clean: String) {
-        val now = System.currentTimeMillis()
-        val sid = ensureActiveSession(defaultTitle = clean.take(28), now = now)
-        repository.upsertTask(
-            SessionTaskItem(
-                id = UUID.randomUUID().toString(),
-                sessionId = sid,
-                title = clean,
-                done = false,
-                createdAt = now,
-            )
-        )
+    private suspend fun addLocalTask(slot: Slot, title: String) {
+        val sid = slot.draftLock.withLock {
+            check(!slot.deleted)
+            slot.restore()
+            slot.session.value ?: run {
+                val session = newSession(slot, title.take(28), latestSettings())
+                val draft = slot.draft()
+                repository.createWithDraft(session, slot.key, draft)
+                slot.bind(session.id)
+                slot.saved = draft
+                session.id
+            }
+        }
+        repository.upsertTask(SessionTaskItem(UUID.randomUUID().toString(), sid, title, createdAt = System.currentTimeMillis()))
     }
 
     fun toggleTask(task: SessionTaskItem) {
-        viewModelScope.launch {
+        launchChecked("更新任务失败") {
             repository.toggleTask(task.id, !task.done)
         }
     }
 
     fun deleteTask(taskId: String) {
-        viewModelScope.launch {
+        launchChecked("删除任务失败") {
             repository.deleteTask(taskId)
         }
     }
@@ -320,18 +664,20 @@ class ChatViewModel(
         bannerMessage.value = null
     }
 
-    fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        viewModelScope.launch {
-            settingsStore.updateSettings(transform)
+    private suspend fun latestSettings() = settingsAccess.latestSettings()
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings) = enqueueSettings(false, transform)
+
+    private fun enqueueSettings(channelSelection: Boolean, transform: (AppSettings) -> AppSettings) {
+        launchChecked("设置保存失败，请重新保存") {
+            settingsAccess.saveSettings(channelSelection = channelSelection, transform = transform)
             refreshPrivilegeStatus()
         }
     }
 
     fun cyclePermissionMode() {
         val modes = AgentPermissionMode.entries
-        val current = uiState.value.settings.permissionMode
-        val next = modes[(modes.indexOf(current) + 1) % modes.size]
-        updateSettings { it.copy(permissionMode = next) }
+        updateSettings { it.copy(permissionMode = modes[(modes.indexOf(it.permissionMode) + 1) % modes.size]) }
     }
 
     fun selectQuickModel(modelId: String) {
@@ -355,12 +701,12 @@ class ChatViewModel(
         val clean = modelId.trim()
         if (clean.isEmpty()) return
         updateSettings { prev ->
-            val nextModels = ModelCatalogHelper.cleanModelList(config.models + clean)
-            val nextProvider = config.copy(
-                model = clean,
-                models = nextModels,
-                systemPrompt = config.systemPrompt.ifBlank { prev.provider.systemPrompt },
-            )
+            val target = if (channelId.isBlank()) config else {
+                val channel = checkNotNull(prev.savedChannels.firstOrNull { it.id == channelId })
+                ModelCatalogHelper.effectiveChannelConfig(prev, channel)
+            }
+            val nextModels = ModelCatalogHelper.cleanModelList(target.models + clean)
+            val nextProvider = target.copy(model = clean, models = nextModels)
             val nextChannels = if (channelId.isNotBlank()) {
                 prev.savedChannels.map { ch ->
                     if (ch.id == channelId) {
@@ -405,8 +751,10 @@ class ChatViewModel(
     fun runTerminalCommand(command: String) {
         val clean = command.trim()
         if (clean.isEmpty()) return
-        viewModelScope.launch {
-            val res = privilegeBridge.executeCommand(clean, uiState.value.settings.privilegeMode)
+        launchChecked("无法执行终端命令，请检查插件设置") {
+            val settings = latestSettings()
+            check(PluginIds.PRIVILEGE_SHELL in settings.enabledPlugins)
+            val res = privilegeBridge.executeCommand(clean, settings.privilegeMode)
             terminalLogs.value = (terminalLogs.value + (clean to res)).takeLast(30)
         }
     }
@@ -414,8 +762,10 @@ class ChatViewModel(
     fun runSshCommand(host: SshHostConfig, command: String) {
         val clean = command.trim()
         if (clean.isEmpty()) return
-        viewModelScope.launch {
-            val res = privilegeBridge.executeSshCommand(host, clean, uiState.value.settings.privilegeMode)
+        launchChecked("无法执行远程命令，请检查插件设置") {
+            val settings = latestSettings()
+            check(PluginIds.SSH_WORKSPACE in settings.enabledPlugins)
+            val res = privilegeBridge.executeSshCommand(host, clean, settings.privilegeMode)
             sshLogs.value = (sshLogs.value + ("${host.label}: $clean" to res)).takeLast(30)
         }
     }
@@ -515,20 +865,21 @@ class ChatViewModel(
     }
 
     fun uninstallCustomPlugin(pluginId: String) {
-        val target = uiState.value.settings.customPlugins.firstOrNull { it.id == pluginId }
-        if (target != null) {
-            pluginEngine.removePluginFiles(target)
-        }
-        updateSettings { prev ->
-            val removedThemeId = target?.themeId.orEmpty()
-            prev.copy(
-                customPlugins = prev.customPlugins.filterNot { it.id == pluginId },
-                enabledPlugins = prev.enabledPlugins - pluginId,
-                pluginNotes = prev.pluginNotes - pluginId,
-                pluginGroups = prev.pluginGroups - pluginId,
-                customThemes = if (removedThemeId.isNotBlank()) prev.customThemes.filterNot { it.id == removedThemeId } else prev.customThemes,
-                activeThemeId = if (removedThemeId.isNotBlank() && prev.activeThemeId == removedThemeId) "auto" else prev.activeThemeId,
-            )
+        launchChecked("插件卸载未完成，请检查本地存储") {
+            var removed: dev.silkagent.app.core.model.CustomPluginSpec? = null
+            saveSettings { prev ->
+                removed = prev.customPlugins.firstOrNull { it.id == pluginId }
+                val removedThemeId = removed?.themeId.orEmpty()
+                prev.copy(
+                    customPlugins = prev.customPlugins.filterNot { it.id == pluginId },
+                    enabledPlugins = prev.enabledPlugins - pluginId,
+                    pluginNotes = prev.pluginNotes - pluginId,
+                    pluginGroups = prev.pluginGroups - pluginId,
+                    customThemes = if (removedThemeId.isNotBlank()) prev.customThemes.filterNot { it.id == removedThemeId } else prev.customThemes,
+                    activeThemeId = if (removedThemeId.isNotBlank() && prev.activeThemeId == removedThemeId) "auto" else prev.activeThemeId,
+                )
+            }
+            removed?.let { withContext(Dispatchers.IO) { pluginEngine.removePluginFiles(it) } }
         }
     }
 
@@ -589,419 +940,339 @@ class ChatViewModel(
     }
 
     fun stopGeneration() {
-        resolveToolApproval(false)
-        streamJob?.cancel()
-        streamJob = null
-        val current = liveStreamingMessage.value
-        if (current != null) {
-            val finalized = current.copy(isStreaming = false)
-            liveStreamingMessage.value = null
-            viewModelScope.launch {
-                if (finalized.content.isNotBlank() || finalized.reasoning.isNotBlank()) {
-                    repository.upsertMessage(finalized)
-                    repository.touchSession(finalized.sessionId, System.currentTimeMillis())
-                }
-            }
-        }
+        // Keep ownership until the producer has saved its real buffers, including
+        // deltas received since the last frame. No second writer or detached job.
+        active.value.turn?.cancel()
     }
 
-    fun regenerateLastReply() {
-        val lastUser = uiState.value.messages.lastOrNull { it.role == MessageRole.USER } ?: return
-        sendMessage(lastUser.content)
-    }
+    fun regenerateLastReply() = startTurn(null)
 
     fun sendMessage(rawPrompt: String) {
-        val prompt = rawPrompt.trim()
-        val attachments = pendingAttachments.value
-        if (prompt.isEmpty() && attachments.isEmpty()) return
-
-        // Built-in practical slash commands
-        if (prompt.startsWith("/task ")) {
-            addTask(prompt.removePrefix("/task ").trim())
-            return
-        }
-        if (prompt == "/new") {
+        if (rawPrompt.trim() == "/new") {
+            val slot = active.value
+            if (slot.field.text.toString().trim() == "/new") slot.field.clearText()
             createNewSession()
-            return
-        }
-        if (prompt.startsWith("/mem ")) {
-            val body = prompt.removePrefix("/mem ").trim()
-            if (body.isNotEmpty()) addMemoryNote(body.take(18), body)
-            return
-        }
-        if (prompt.startsWith("/shell ")) {
-            val cmd = prompt.removePrefix("/shell ").trim()
-            if (cmd.isNotEmpty()) executeInlineShellInChat(cmd)
-            return
-        }
-        if (prompt.startsWith("/fetch ")) {
-            val url = prompt.removePrefix("/fetch ").trim()
-            if (url.isNotEmpty()) executeInlineWebFetchInChat(url)
-            return
-        }
-        if (prompt.startsWith("/find-plugin ") || prompt == "/find-plugin") {
-            val q = prompt.removePrefix("/find-plugin").trim()
-            executeFindPluginInChat(q.ifBlank { "效率 工具 记忆 主题" })
-            return
-        }
+        } else startTurn(rawPrompt)
+    }
 
-        val settings = uiState.value.settings
-        val provider = buildEffectiveProvider(settings)
-        if (provider.baseUrl.isBlank()) {
-            bannerMessage.value = "请先点击这里或右下角模型按钮，添加服务商并填写接口地址"
+    private fun startTurn(rawPrompt: String?) {
+        val slot = active.value
+        if (slot.turn != null || slot.deleted || uiState.value.draftField !== slot.field) return
+        val files = if (rawPrompt == null) emptyList() else slot.files.value
+        if (rawPrompt != null && uiState.value.pendingAttachments != files) {
+            bannerMessage.value = "附件刚刚发生变化，请确认后再发送"
             return
         }
-        val isLocal = ModelCatalogHelper.isLocalUrl(provider.baseUrl)
-        if (provider.apiKey.isBlank() && !isLocal) {
-            bannerMessage.value = "请先点击这里或右下角模型按钮，填写服务商 API Key"
-            return
-        }
-        if (provider.model.isBlank()) {
-            bannerMessage.value = "请先获取模型列表或手动添加一个模型后再开始对话"
-            return
-        }
-
-        pendingAttachments.value = emptyList()
+        if (rawPrompt != null && rawPrompt.isBlank() && files.isEmpty()) return
         bannerMessage.value = null
         activeTab.value = WorkspaceViewTab.CHAT
-        stopGeneration()
-
-        val textFiles = attachments.filter { it.kind == AttachmentKind.TEXT_FILE }
-        val imageAttachments = attachments.filter { it.kind == AttachmentKind.IMAGE }
-        val fullUserText = buildString {
-            append(prompt.ifBlank { "请分析我附加的图片或文件内容。" })
-            for (file in textFiles) {
-                append("\n\n<附件 文件名=\"${file.name}\">\n")
-                append(file.data.take(16_000))
-                append("\n</附件>")
-            }
-            if (imageAttachments.isNotEmpty()) {
-                append("\n\n[已附带 ${imageAttachments.size} 张图片: ${imageAttachments.joinToString(", ") { it.name }}]")
+        slot.running.value = true
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                slot.unsavedReply?.let { finishReply(slot, it) }
+                val settings = latestSettings()
+                val prompt = rawPrompt?.trim()
+                if (prompt != null && (prompt.startsWith("/task ") || prompt.startsWith("/mem "))) {
+                    val task = prompt.startsWith("/task ")
+                    val plugin = if (task) PluginIds.KANBAN else PluginIds.MEMORY_VAULT
+                    if (plugin !in settings.enabledPlugins) {
+                        bannerMessage.value = "对应插件未启用，请先在设置中启用"
+                        return@launch
+                    }
+                    val body = prompt.substringAfter(' ').trim()
+                    if (task) addLocalTask(slot, body) else storeMemory(body.take(18), body)
+                    if (slot.field.text.toString().trim() == prompt) slot.field.clearText()
+                    slot.flush()
+                    return@launch
+                }
+                val inline = prompt != null && isInlineCommand(prompt)
+                if (!inline && !validateProvider(settings.provider)) return@launch
+                val turn = if (prompt == null) {
+                    val sid = slot.session.value ?: return@launch
+                    val history = regenerationHistory(repository.getMessages(sid))
+                    val user = history.lastOrNull() ?: return@launch
+                    if (isInlineCommand(user.content)) {
+                        bannerMessage.value = "为避免重复执行工具，请手动重新发送命令"
+                        return@launch
+                    }
+                    Turn(history, repository.loadAttachments(user.id))
+                } else {
+                    prepareTurn(slot, settings, checkNotNull(rawPrompt), if (inline) emptyList() else files, inline)
+                }
+                currentCoroutineContext().ensureActive()
+                if (inline) runInline(slot, turn.history.last(), settings)
+                else streamReply(slot, turn, settings)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                bannerMessage.value = "操作未完成，请检查本地存储和设置；不会自动重发"
+            } finally {
+                slot.approval.value = null
+                slot.decision = null
+                slot.running.value = false
+                slot.turn = null
+                releaseIfIdle(slot)
             }
         }
+        slot.turn = job
+        job.start()
+    }
 
-        streamJob = viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            val title = (prompt.ifBlank { attachments.firstOrNull()?.name ?: "新会话" })
+    private fun validateProvider(provider: ProviderConfig): Boolean {
+        bannerMessage.value = when {
+            provider.baseUrl.isBlank() -> "请先点击这里或右下角模型按钮，添加服务商并填写接口地址"
+            provider.apiKey.isBlank() && !ModelCatalogHelper.isLocalUrl(provider.baseUrl) -> "请先点击这里或右下角模型按钮，填写服务商 API Key"
+            provider.model.isBlank() -> "请先获取模型列表或手动添加一个模型后再开始对话"
+            else -> return true
+        }
+        return false
+    }
+
+    private data class Turn(val history: List<ChatMessage>, val files: List<ChatAttachment>)
+
+    private fun Slot.bind(id: String) {
+        slots.remove(key, this)
+        session.value = id
+        slots[key] = this
+    }
+
+    private fun newSession(slot: Slot, title: String, settings: AppSettings): ChatSession {
+        val now = System.currentTimeMillis()
+        return ChatSession(UUID.randomUUID().toString(), slot.workspace, title, settings.provider.model, now, now)
+    }
+
+    private suspend fun prepareTurn(
+        slot: Slot, settings: AppSettings, rawPrompt: String, files: List<ChatAttachment>, inline: Boolean,
+    ): Turn {
+        val prompt = rawPrompt.trim()
+        val text = withContext(Dispatchers.Default) { composeUserText(prompt, files) }
+        return slot.draftLock.withLock {
+            slot.restore()
+            check(!slot.deleted)
+            val title = prompt.ifBlank { files.firstOrNull()?.name.orEmpty() }
                 .lineSequence().firstOrNull().orEmpty().take(36).ifBlank { "新会话" }
-            val sessionId = ensureActiveSession(defaultTitle = title, now = now)
-
-            val existing = repository.getMessages(sessionId)
-            val userMsg = ChatMessage(
-                id = UUID.randomUUID().toString(),
-                sessionId = sessionId,
-                role = MessageRole.USER,
-                content = fullUserText,
-                createdAt = now,
-            )
-            repository.upsertMessage(userMsg)
-            if (existing.isEmpty()) {
-                repository.updateSessionTitle(sessionId, title, now)
-            } else {
-                repository.touchSession(sessionId, now)
+            val new = if (slot.session.value == null) newSession(slot, title, settings) else null
+            val sid = new?.id ?: checkNotNull(slot.session.value)
+            val existing = if (new == null && !inline) repository.getMessages(sid) else emptyList()
+            val user = ChatMessage(UUID.randomUUID().toString(), sid, MessageRole.USER, text, createdAt = System.currentTimeMillis())
+            val remaining = remainingDraft(slot.draft(), rawPrompt, files)
+            currentCoroutineContext().ensureActive()
+            // Keep commit and local acknowledgement together even if Stop races
+            // the transaction. No network or tool invocation is non-cancellable.
+            withContext(NonCancellable) {
+                repository.appendUser(user, new, files, slot.key, remaining)
+                if (new != null) slot.bind(sid)
+                val after = remainingDraft(slot.draft(), rawPrompt, files)
+                if (after.text.isEmpty()) slot.field.clearText()
+                slot.files.value = after.attachments
+                slot.saved = remaining
+                slot.publish(user)
             }
+            Turn(existing + user, files)
+        }
+    }
 
-            // Multi-step Agentic tool loop (up to 4 autonomous tool rounds per user turn)
-            val workingHistory = (existing + userMsg).toMutableList()
-            val toolsJson = toolBus.toOpenAiToolsJson(settings)
+    private fun Slot.publish(message: ChatMessage) {
+        overlay.update { it + (message.id to message) }
+    }
 
-            for (round in 0 until MAX_AGENT_TOOL_ROUNDS) {
-                val assistantId = UUID.randomUUID().toString()
-                val assistantStart = System.currentTimeMillis()
-                val streamStartNs = System.nanoTime()
-                val contentBuf = StringBuilder()
-                val reasoningBuf = StringBuilder()
-                val toolsMap = LinkedHashMap<String, ToolCallItem>()
-                var reasoningStartNs = 0L
-                var reasoningDurationMs = 0L
-                var lastEmitNs = 0L
+    private suspend fun finishReply(slot: Slot, reply: ChatMessage) = withContext(NonCancellable) {
+        slot.publish(reply)
+        slot.unsavedReply = reply
+        repository.appendReply(reply)
+        slot.unsavedReply = null
+    }
 
-                fun buildSnapshot(streaming: Boolean, isError: Boolean = false): ChatMessage {
-                    val elapsedMs = ((System.nanoTime() - streamStartNs) / 1_000_000L).coerceAtLeast(1L)
-                    val approxTokens = estimateTokenCount(contentBuf.length + reasoningBuf.length)
-                    val tps = if (elapsedMs >= 150L) approxTokens * 1000f / elapsedMs else 0f
-                    return ChatMessage(
-                        id = assistantId,
-                        sessionId = sessionId,
-                        role = MessageRole.ASSISTANT,
-                        content = contentBuf.toString(),
-                        reasoning = reasoningBuf.toString(),
-                        reasoningDurationMs = reasoningDurationMs,
-                        totalDurationMs = elapsedMs,
-                        tokensPerSec = tps,
-                        toolCalls = toolsMap.values.toList(),
-                        isStreaming = streaming,
-                        isError = isError,
-                        createdAt = assistantStart,
-                    )
-                }
-
-                liveStreamingMessage.value = buildSnapshot(streaming = true)
-
-                try {
+    private suspend fun streamReply(slot: Slot, turn: Turn, settings: AppSettings) {
+        val working = turn.history.toMutableList()
+        val user = working.last()
+        val images = turn.files.filter { it.kind == AttachmentKind.IMAGE }
+        for (round in 0 until MAX_AGENT_TOOL_ROUNDS) {
+            currentCoroutineContext().ensureActive()
+            val buffer = ReplyBuffer(user.sessionId)
+            slot.publish(buffer.snapshot(streaming = true))
+            val summary = StringBuilder()
+            var followUp = false
+            val finished = collectRound(buffer, persist = { reply ->
+                if (reply == null) slot.overlay.update { it - buffer.id }
+                else finishReply(slot, reply)
+            }) {
+                val current = latestSettings().copy(provider = settings.provider)
+                withContext(Dispatchers.Default) {
                     transport.streamChat(
-                        config = provider,
-                        history = workingHistory,
-                        latestAttachments = if (round == 0) imageAttachments else emptyList(),
-                        toolsJson = toolsJson,
+                        config = buildEffectiveProvider(current),
+                        history = working,
+                        latestAttachments = if (round == 0) images else emptyList(),
+                        toolsJson = toolBus.toOpenAiToolsJson(current),
                     ).collect { chunk ->
-                        val nowNs = System.nanoTime()
-                        when (chunk) {
-                            is StreamChunk.ReasoningDelta -> {
-                                if (reasoningStartNs == 0L) reasoningStartNs = nowNs
-                                reasoningBuf.append(chunk.delta)
-                                reasoningDurationMs = (nowNs - reasoningStartNs) / 1_000_000L
-                            }
-                            is StreamChunk.TextDelta -> {
-                                contentBuf.append(chunk.delta)
-                            }
-                            is StreamChunk.ToolCallDelta -> {
-                                val prev = toolsMap[chunk.id]
-                                toolsMap[chunk.id] = ToolCallItem(
-                                    id = chunk.id,
-                                    name = chunk.name.ifBlank { prev?.name ?: "工具调用" },
-                                    arguments = (prev?.arguments ?: "") + chunk.argumentsDelta,
-                                    status = "pending",
-                                )
-                            }
-                            StreamChunk.Done -> Unit
-                        }
-
-                        if (nowNs - lastEmitNs >= STREAM_COALESCE_NS || chunk is StreamChunk.Done) {
-                            lastEmitNs = nowNs
-                            liveStreamingMessage.value = buildSnapshot(streaming = chunk !is StreamChunk.Done)
-                        }
+                        currentCoroutineContext().ensureActive()
+                        if (buffer.accept(chunk)) slot.publish(buffer.snapshot(streaming = true))
                     }
-
-                    // If model invoked tools, run them through Microkernel Tool Bus (with permission gate)
-                    if (toolsMap.isNotEmpty() && round < MAX_AGENT_TOOL_ROUNDS - 1) {
-                        val executedTools = mutableListOf<ToolCallItem>()
-                        val resultSummary = StringBuilder()
-
-                        for ((_, call) in toolsMap) {
-                            val needsApproval = toolBus.requiresUserApproval(call.name, settings.permissionMode)
-                            val approved = if (!needsApproval) {
-                                true
-                            } else {
-                                val deferred = CompletableDeferred<Boolean>()
-                                approvalDeferred = deferred
-                                pendingApproval.value = PendingToolApproval(
-                                    callId = call.id,
-                                    toolName = call.name,
-                                    arguments = call.arguments,
-                                    reason = if (call.name == "shell_exec") "特权终端命令需您确认后执行" else "标准模式下工具调用需确认",
-                                )
-                                deferred.await()
-                            }
-
-                            val output = if (approved) {
-                                toolBus.executeTool(
-                                    name = call.name,
-                                    argumentsJson = call.arguments,
-                                    settings = settings,
-                                    onAddTask = { t -> addTaskInternal(t) },
-                                    onAddMemory = { t, c -> addMemoryNote(t, c) },
-                                )
-                            } else {
-                                "用户拒绝执行工具 ${call.name}"
-                            }
-
-                            val completedCall = call.copy(
-                                output = output,
-                                status = if (approved) "done" else "denied",
-                            )
-                            executedTools += completedCall
-                            toolsMap[call.id] = completedCall
-                            resultSummary.appendLine("[工具 ${call.name} 返回结果]\n$output\n")
-                        }
-
-                        val intermediateMsg = buildSnapshot(streaming = false).copy(toolCalls = executedTools)
-                        liveStreamingMessage.value = null
-                        repository.upsertMessage(intermediateMsg)
-                        repository.touchSession(sessionId, System.currentTimeMillis())
-
-                        workingHistory += intermediateMsg
-                        workingHistory += ChatMessage(
-                            id = "tool_res_${UUID.randomUUID().toString().take(6)}",
-                            sessionId = sessionId,
-                            role = MessageRole.USER,
-                            content = "以下是刚刚执行的工具返回结果，请结合结果继续用中文完成回答：\n\n$resultSummary",
-                            createdAt = System.currentTimeMillis(),
-                        )
-                        continue
+                }
+                if (round < MAX_AGENT_TOOL_ROUNDS - 1) {
+                    for (call in buffer.calls()) {
+                        val executed = executeCall(slot, user, call, current)
+                        buffer.complete(executed)
+                        slot.publish(buffer.snapshot(streaming = true))
+                        summary.appendLine("[工具 ${call.name} 返回结果]\n${executed.output}\n")
+                        followUp = true
                     }
-
-                    val finished = buildSnapshot(streaming = false)
-                    liveStreamingMessage.value = null
-                    repository.upsertMessage(finished)
-                    repository.touchSession(sessionId, System.currentTimeMillis())
-                    break
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (t: Throwable) {
-                    val errText = if (contentBuf.isNotEmpty()) {
-                        contentBuf.toString() + "\n\n[已中断：${t.message ?: t.javaClass.simpleName}]"
-                    } else {
-                        "请求失败：${t.message ?: t.javaClass.simpleName}"
-                    }
-                    contentBuf.clear()
-                    contentBuf.append(errText)
-                    val failed = buildSnapshot(streaming = false, isError = true)
-                    liveStreamingMessage.value = null
-                    repository.upsertMessage(failed)
-                    repository.touchSession(sessionId, System.currentTimeMillis())
-                    break
                 }
             }
+            if (!followUp || finished.isError) return
+            working += finished
+            working += ChatMessage(
+                id = "tool_res_" + finished.id,
+                sessionId = user.sessionId,
+                role = MessageRole.USER,
+                content = "以下是刚刚执行的工具返回结果，请结合结果继续用中文完成回答：\n\n" + summary,
+                createdAt = System.currentTimeMillis(),
+            )
         }
     }
 
-    private fun executeInlineShellInChat(cmd: String) {
-        viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            val sid = ensureActiveSession(defaultTitle = "终端: ${cmd.take(24)}", now = now)
-            repository.upsertMessage(
-                ChatMessage(
-                    id = UUID.randomUUID().toString(),
-                    sessionId = sid,
-                    role = MessageRole.USER,
-                    content = "/shell $cmd",
-                    createdAt = now,
-                )
-            )
-            val res = privilegeBridge.executeCommand(cmd, uiState.value.settings.privilegeMode)
-            val tool = ToolCallItem(
-                id = "shell_$now",
-                name = "特权终端 (${res.usedChannel})",
-                arguments = cmd,
-                output = res.output,
-                status = if (res.exitCode == 0) "done" else "error",
-            )
-            repository.upsertMessage(
-                ChatMessage(
-                    id = UUID.randomUUID().toString(),
-                    sessionId = sid,
-                    role = MessageRole.ASSISTANT,
-                    content = "```sh\n${res.output}\n```\n\n通道：`${res.usedChannel}` · 退出码：`${res.exitCode}` · 耗时：`${res.durationMs}ms`",
-                    totalDurationMs = res.durationMs,
-                    toolCalls = listOf(tool),
-                    createdAt = System.currentTimeMillis(),
-                )
-            )
-            repository.touchSession(sid, System.currentTimeMillis())
-        }
-    }
-
-    private fun executeInlineWebFetchInChat(url: String) {
-        viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            val sid = ensureActiveSession(defaultTitle = "网页: ${url.take(24)}", now = now)
-            repository.upsertMessage(
-                ChatMessage(
-                    id = UUID.randomUUID().toString(),
-                    sessionId = sid,
-                    role = MessageRole.USER,
-                    content = "/fetch $url",
-                    createdAt = now,
-                )
-            )
-            val start = System.currentTimeMillis()
-            val text = toolBus.fetchReadableWebPage(url)
-            val dur = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-            val tool = ToolCallItem(
-                id = "fetch_$now",
-                name = "网页读取 (web_fetch)",
-                arguments = url,
-                output = text.take(1500),
-                status = "done",
-            )
-            repository.upsertMessage(
-                ChatMessage(
-                    id = UUID.randomUUID().toString(),
-                    sessionId = sid,
-                    role = MessageRole.ASSISTANT,
-                    content = "已提取 `$url` 正文（前 2500 字）：\n\n${text.take(2500)}",
-                    totalDurationMs = dur,
-                    toolCalls = listOf(tool),
-                    createdAt = System.currentTimeMillis(),
-                )
-            )
-            repository.touchSession(sid, System.currentTimeMillis())
-        }
-    }
-
-    private fun executeFindPluginInChat(query: String) {
-        viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            val sid = ensureActiveSession(defaultTitle = "找插件: ${query.take(20)}", now = now)
-            repository.upsertMessage(
-                ChatMessage(
-                    id = UUID.randomUUID().toString(),
-                    sessionId = sid,
-                    role = MessageRole.USER,
-                    content = "/find-plugin $query",
-                    createdAt = now,
-                )
-            )
-            val start = System.currentTimeMillis()
-            val catalog = loadMarketCatalog(forceRefresh = false)
-            val settings = uiState.value.settings
-            val isLocal = settings.provider.baseUrl.contains("127.0.0.1") || settings.provider.baseUrl.contains("localhost")
-            val useAi = settings.provider.apiKey.isNotBlank() || isLocal
-
-            val recs = if (useAi && catalog.plugins.isNotEmpty()) {
-                pluginEngine.aiSearchPlugins(query, settings.provider, transport)
-                    .getOrElse {
-                        SilkPluginEngine.preRankCandidates(catalog.plugins, query, limit = 6)
-                            .map { AiPluginRecommendation(it, "关键词与热度匹配") }
-                    }
-            } else {
-                SilkPluginEngine.preRankCandidates(catalog.plugins, query, limit = 6)
-                    .map { AiPluginRecommendation(it, "关键词与热度匹配") }
+    private suspend fun storeMemory(title: String, body: String) {
+        val note = MemoryNote(id = "mem_" + UUID.randomUUID(), title = title, content = body, createdAt = System.currentTimeMillis())
+        settingsLock.withLock {
+            settingsStore.updateSettings { prev ->
+                check(PluginIds.MEMORY_VAULT in prev.enabledPlugins)
+                prev.copy(memories = listOf(note) + prev.memories)
             }
+        }
+    }
 
-            val dur = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-            val md = if (recs.isEmpty()) {
-                "在 DSH 社区目录（共 ${catalog.totalCount} 个插件）中暂未找到与「$query」直接匹配的插件。你可以打开右上角 **设置 → 插件市场** 按分类浏览。"
-            } else {
-                buildString {
-                    appendLine("已从社区目录（共 **${catalog.totalCount}** 个插件）为你挑出最匹配的 **${recs.size}** 个插件：")
+    private suspend fun executeCall(
+        slot: Slot, user: ChatMessage, call: ToolCallItem, advertised: AppSettings,
+    ): ToolCallItem {
+        fun denied(reason: String) = call.copy(output = reason, status = "denied")
+        fun available(settings: AppSettings) = toolBus.activeTools(settings).any { it.name == call.name }
+        val before = latestSettings()
+        if (!available(advertised) || !available(before) || advertised.customPlugins != before.customPlugins) {
+            return denied("工具未启用或配置已变更")
+        }
+        val needsApproval = toolBus.requiresUserApproval(call.name, before.permissionMode)
+        val explicitlyApproved = if (needsApproval) {
+            val deferred = CompletableDeferred<Boolean>()
+            slot.decision = deferred
+            slot.approval.value = PendingToolApproval(
+                call.id, call.name, call.arguments,
+                if (call.name == "shell_exec") "特权终端命令需您确认后执行" else "当前模式下工具调用需确认",
+            )
+            try {
+                deferred.await()
+            } finally {
+                slot.decision = null
+                slot.approval.value = null
+            }
+        } else false
+        if (needsApproval && !explicitlyApproved) return denied("用户拒绝执行工具 ${call.name}")
+        val latest = latestSettings()
+        if (!available(latest) || before.customPlugins != latest.customPlugins ||
+            before.privilegeMode != latest.privilegeMode || before.permissionMode != latest.permissionMode) {
+            return denied("工具或权限已变更，未执行")
+        }
+        currentCoroutineContext().ensureActive()
+        val output = toolBus.executeTool(
+            name = call.name,
+            argumentsJson = call.arguments,
+            settings = latest,
+            approvalGranted = explicitlyApproved,
+            onAddTask = { title ->
+                repository.insertTaskOnce(SessionTaskItem(
+                    id = toolTaskId(user, call.id), sessionId = user.sessionId,
+                    title = title, createdAt = System.currentTimeMillis(),
+                ))
+            },
+            onAddMemory = { title, body -> storeMemory(title, body) },
+        )
+        return call.copy(output = output, status = "done")
+    }
+
+    private fun isInlineCommand(prompt: String) = prompt.startsWith("/shell ") || prompt.startsWith("/fetch ") ||
+        prompt.startsWith("/find-plugin ") || prompt == "/find-plugin"
+
+    private suspend fun runInline(slot: Slot, user: ChatMessage, settings: AppSettings) {
+        val prompt = user.content
+        val argument = prompt.substringAfter(' ', "").trim()
+        if (prompt.startsWith("/find-plugin")) {
+            executeFindPluginInChat(slot, user.sessionId, argument.ifBlank { "效率 工具 记忆 主题" }, settings)
+            return
+        }
+        val shell = prompt.startsWith("/shell ")
+        val args = buildJsonObject { put(if (shell) "command" else "url", argument) }
+        val call = ToolCallItem(user.id, if (shell) "shell_exec" else "web_fetch", args.toString(), status = "pending")
+        val start = System.currentTimeMillis()
+        val completed = executeCall(slot, user, call, settings)
+        val output = completed.output
+        val content = when {
+            completed.status == "denied" -> output
+            shell -> "~~~sh\n" + output + "\n~~~"
+            else -> "已提取网页正文（前 2500 字）：\n\n" + output.take(2500)
+        }
+        finishReply(slot, ChatMessage(
+            id = UUID.randomUUID().toString(), sessionId = user.sessionId, role = MessageRole.ASSISTANT,
+            content = content, totalDurationMs = (System.currentTimeMillis() - start).coerceAtLeast(1L),
+            toolCalls = listOf(completed), createdAt = System.currentTimeMillis(),
+        ))
+    }
+
+    private suspend fun executeFindPluginInChat(slot: Slot, sid: String, query: String, settings: AppSettings) {
+        val start = System.currentTimeMillis()
+        val catalog = loadMarketCatalog(forceRefresh = false)
+        val isLocal = settings.provider.baseUrl.contains("127.0.0.1") || settings.provider.baseUrl.contains("localhost")
+        val useAi = settings.provider.apiKey.isNotBlank() || isLocal
+
+        val recs = if (useAi && catalog.plugins.isNotEmpty()) {
+            pluginEngine.aiSearchPlugins(query, settings.provider, transport)
+                .getOrElse {
+                    SilkPluginEngine.preRankCandidates(catalog.plugins, query, limit = 6)
+                        .map { AiPluginRecommendation(it, "关键词与热度匹配") }
+                }
+        } else {
+            SilkPluginEngine.preRankCandidates(catalog.plugins, query, limit = 6)
+                .map { AiPluginRecommendation(it, "关键词与热度匹配") }
+        }
+
+        val dur = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+        val md = if (recs.isEmpty()) {
+            "在 DSH 社区目录（共 ${catalog.totalCount} 个插件）中暂未找到与「$query」直接匹配的插件。你可以打开右上角 **设置 → 插件市场** 按分类浏览。"
+        } else {
+            buildString {
+                appendLine("已从社区目录（共 **${catalog.totalCount}** 个插件）为你挑出最匹配的 **${recs.size}** 个插件：")
+                appendLine()
+                recs.forEachIndexed { i, rec ->
+                    val p = rec.plugin
+                    val caps = if (p.capabilities.isEmpty()) "无敏感权限" else p.capabilities.joinToString(" · ") { SilkPluginEngine.capabilityLabel(it) }
+                    appendLine("### ${i + 1}. ${p.name} `★${p.stars}` · `${p.adapterBadge.label}`")
+                    appendLine("- **推荐理由**：${rec.reason}")
+                    appendLine("- **简介**：${p.displayDescription}")
+                    appendLine("- **权限扫描**：$caps")
+                    if (p.url.isNotBlank()) appendLine("- **源码**：${p.url}")
+                    if (p.installCommand.isNotBlank()) appendLine("- **安装命令**：`${p.installCommand}`")
                     appendLine()
-                    recs.forEachIndexed { i, rec ->
-                        val p = rec.plugin
-                        val caps = if (p.capabilities.isEmpty()) "无敏感权限" else p.capabilities.joinToString(" · ") { SilkPluginEngine.capabilityLabel(it) }
-                        appendLine("### ${i + 1}. ${p.name} `★${p.stars}` · `${p.adapterBadge.label}`")
-                        appendLine("- **推荐理由**：${rec.reason}")
-                        appendLine("- **简介**：${p.displayDescription}")
-                        appendLine("- **权限扫描**：$caps")
-                        if (p.url.isNotBlank()) appendLine("- **源码**：${p.url}")
-                        if (p.installCommand.isNotBlank()) appendLine("- **安装命令**：`${p.installCommand}`")
-                        appendLine()
-                    }
-                    append("> 提示：打开 **设置 → 插件市场 → 发现** 搜索插件名即可一键直连下载并自动挂载（主题自动编译、Skill 自动注入）。")
                 }
+                append("> 提示：打开 **设置 → 插件市场 → 发现** 搜索插件名即可一键直连下载并自动挂载（主题自动编译、Skill 自动注入）。")
             }
-
-            val tool = ToolCallItem(
-                id = "find_plugin_$now",
-                name = "插件市场检索 (/find-plugin)",
-                arguments = query,
-                output = "命中 ${recs.size} 个社区插件（目录总数 ${catalog.totalCount}）",
-                status = "done",
-            )
-            repository.upsertMessage(
-                ChatMessage(
-                    id = UUID.randomUUID().toString(),
-                    sessionId = sid,
-                    role = MessageRole.ASSISTANT,
-                    content = md,
-                    totalDurationMs = dur,
-                    toolCalls = listOf(tool),
-                    createdAt = System.currentTimeMillis(),
-                )
-            )
-            repository.touchSession(sid, System.currentTimeMillis())
         }
+
+        val tool = ToolCallItem(
+            id = "find_plugin_$start",
+            name = "插件市场检索 (/find-plugin)",
+            arguments = query,
+            output = "命中 ${recs.size} 个社区插件（目录总数 ${catalog.totalCount}）",
+            status = "done",
+        )
+        finishReply(slot,
+            ChatMessage(
+                id = UUID.randomUUID().toString(),
+                sessionId = sid,
+                role = MessageRole.ASSISTANT,
+                content = md,
+                totalDurationMs = dur,
+                toolCalls = listOf(tool),
+                createdAt = System.currentTimeMillis(),
+            )
+        )
     }
 
     private fun buildEffectiveProvider(settings: AppSettings): ProviderConfig {
@@ -1036,45 +1307,36 @@ class ChatViewModel(
         return base.copy(systemPrompt = mergedPrompt)
     }
 
-    private suspend fun ensureActiveSession(defaultTitle: String, now: Long): String {
-        val current = activeSessionId.value
-        if (current != null) return current
-        val newId = UUID.randomUUID().toString()
-        val settings = uiState.value.settings
-        repository.upsertSession(
-            ChatSession(
-                id = newId,
-                workspace = activeWorkspace.value,
-                title = defaultTitle,
-                model = settings.provider.model,
-                createdAt = now,
-                updatedAt = now,
-            )
-        )
-        activeSessionId.value = newId
-        return newId
+    private data class Timeline(val messages: List<ChatMessage>, val totals: Totals)
+
+    private data class Totals(val turns: Int = 0, val steps: Int = 0, val chars: Int = 0, val tps: Float = 0f) {
+        fun including(rows: List<ChatMessage>, from: Int = 0): Totals {
+            if (from >= rows.size) return this
+            var turnCount = turns
+            var stepCount = steps
+            var charCount = chars
+            var lastTps = tps
+            for (index in from until rows.size) {
+                val row = rows[index]
+                if (row.role == MessageRole.USER) turnCount++
+                stepCount += 1 + row.toolCalls.size
+                charCount += row.content.length + row.reasoning.length
+                if (row.role == MessageRole.ASSISTANT && row.tokensPerSec > 0f) lastTps = row.tokensPerSec
+            }
+            return Totals(turnCount, stepCount, charCount, lastTps)
+        }
     }
 
-    private fun computeTelemetry(messages: List<ChatMessage>, settings: AppSettings): SessionTelemetry {
-        val turns = messages.count { it.role == MessageRole.USER }
-        val steps = messages.sumOf { 1 + it.toolCalls.size }
-        val lastTps = messages.lastOrNull { it.role == MessageRole.ASSISTANT && it.tokensPerSec > 0f }?.tokensPerSec ?: 0f
-        val totalChars = settings.provider.systemPrompt.length +
-            messages.sumOf { it.content.length + it.reasoning.length }
-        val estTokens = estimateTokenCount(totalChars)
+    private fun computeTelemetry(totals: Totals, settings: AppSettings): SessionTelemetry {
+        val estTokens = estimateTokenCount(settings.provider.systemPrompt.length + totals.chars)
         val pct = ((estTokens * 100L) / settings.contextWindowTokens.coerceAtLeast(1)).toInt().coerceIn(0, 100)
         return SessionTelemetry(
-            turns = turns,
-            steps = steps,
-            tokensPerSec = lastTps,
+            turns = totals.turns,
+            steps = totals.steps,
+            tokensPerSec = totals.tps,
             estimatedTokens = estTokens,
             contextUsagePercent = pct,
         )
-    }
-
-    private fun estimateTokenCount(chars: Int): Int {
-        if (chars <= 0) return 0
-        return (chars / 2.6f).toInt().coerceAtLeast(1)
     }
 
     private data class SystemBundle(
@@ -1085,15 +1347,22 @@ class ChatViewModel(
         val sshLogs: List<Pair<String, CommandExecResult>>,
     )
 
-    private data class InteractiveBundle(
-        val attachments: List<ChatAttachment>,
-        val approval: PendingToolApproval?,
-        val localServices: List<LocalPortService>,
-        val catalog: MarketCatalogState,
+    private data class Controls(
+        val files: List<ChatAttachment> = emptyList(),
+        val approval: PendingToolApproval? = null,
+        val running: Boolean = false,
+    )
+
+    private data class Conversation(
+        val id: String?,
+        val workspace: String,
+        val field: TextFieldState,
+        val timeline: Timeline,
+        val tasks: List<SessionTaskItem>,
+        val controls: Controls,
     )
 
     companion object {
-        private const val STREAM_COALESCE_NS = 32_000_000L
         private const val MAX_AGENT_TOOL_ROUNDS = 4
 
         fun factory(

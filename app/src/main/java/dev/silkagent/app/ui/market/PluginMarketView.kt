@@ -203,9 +203,12 @@ fun PluginMarketHub(
             }
             Column(
                 modifier = Modifier
+                    .heightIn(min = 40.dp)
+                    .clip(RoundedCornerShape(6.dp))
                     .clickable { activeTab = tab }
-                    .padding(bottom = 2.dp),
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Bottom,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -507,15 +510,23 @@ private fun MarketDiscoverTab(
                     )
                 }
                 if (query.isNotEmpty()) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "清空",
-                        tint = palette.textMuted,
-                        modifier = Modifier.size(15.dp).clickable {
-                            query = ""
-                            aiResults = null
-                        },
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                query = ""
+                                aiResults = null
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "清空",
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
                 }
                 Surface(
                     onClick = {
@@ -628,8 +639,8 @@ private fun MarketDiscoverTab(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                 )
             }
-            IconButton(onClick = onRefresh, modifier = Modifier.size(28.dp)) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "刷新目录", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+            IconButton(onClick = onRefresh, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "刷新目录", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -875,12 +886,12 @@ private fun CommunityPluginCard(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    IconButton(onClick = onToggleFavorite, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = onToggleFavorite, modifier = Modifier.size(36.dp)) {
                         Icon(
                             imageVector = if (isFavorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                             contentDescription = "收藏",
                             tint = if (isFavorite) palette.warning else palette.textMuted,
-                            modifier = Modifier.size(17.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                     Surface(
@@ -911,7 +922,7 @@ private fun CommunityPluginCard(
                 text = entry.displayDescription,
                 color = palette.textSecondary,
                 fontSize = 12.sp,
-                lineHeight = 17.5.sp,
+                lineHeight = 19.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1250,14 +1261,25 @@ private fun MarketInstalledTab(
     var collapsedGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
     var editingMetaFor by remember { mutableStateOf<Pair<String, String>?>(null) } // (id, name)
     var confirmUninstallId by remember { mutableStateOf<String?>(null) }
+    var installedQuery by remember { mutableStateOf("") }
 
     val allManifests = remember(settings.customPlugins) {
         SilkPluginCatalog.allPlugins(settings.customPlugins)
     }
     val customById = remember(settings.customPlugins) { settings.customPlugins.associateBy { it.id } }
 
-    val grouped = remember(allManifests, settings.pluginGroups) {
-        allManifests.groupBy { m -> settings.pluginGroups[m.id]?.takeIf { it.isNotBlank() } ?: "未分组" }
+    val filteredManifests = remember(allManifests, installedQuery, settings.pluginNotes, settings.pluginGroups) {
+        val q = installedQuery.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) allManifests else allManifests.filter { m ->
+            m.name.lowercase(Locale.ROOT).contains(q) ||
+                m.summary.lowercase(Locale.ROOT).contains(q) ||
+                (settings.pluginNotes[m.id]?.lowercase(Locale.ROOT)?.contains(q) == true) ||
+                (settings.pluginGroups[m.id]?.lowercase(Locale.ROOT)?.contains(q) == true)
+        }
+    }
+
+    val grouped = remember(filteredManifests, settings.pluginGroups) {
+        filteredManifests.groupBy { m -> settings.pluginGroups[m.id]?.takeIf { it.isNotBlank() } ?: "未分组" }
             .toList()
             .sortedBy { if (it.first == "未分组") "zzz" else it.first }
     }
@@ -1274,6 +1296,45 @@ private fun MarketInstalledTab(
             },
             onDismiss = { editingMetaFor = null },
         )
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = palette.settingsCard,
+        border = BorderStroke(1.dp, palette.settingsCardBorder),
+        modifier = Modifier.fillMaxWidth().height(40.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(16.dp))
+            Box(modifier = Modifier.weight(1f)) {
+                if (installedQuery.isEmpty()) {
+                    Text("搜索已安装插件、备注或分组…", color = palette.textMuted, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                BasicTextField(
+                    value = installedQuery,
+                    onValueChange = { installedQuery = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = palette.textPrimary, fontSize = 13.sp),
+                    cursorBrush = SolidColor(palette.accent),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (installedQuery.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable { installedQuery = "" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "清除", tint = palette.textMuted, modifier = Modifier.size(15.dp))
+                }
+            }
+        }
     }
 
     Row(
@@ -1419,9 +1480,9 @@ private fun MarketInstalledTab(
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                             IconButton(
                                                 onClick = { editingMetaFor = plugin.id to plugin.name },
-                                                modifier = Modifier.size(28.dp),
+                                                modifier = Modifier.size(36.dp),
                                             ) {
-                                                Icon(Icons.Rounded.EditNote, contentDescription = "备注与分组", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                                                Icon(Icons.Rounded.EditNote, contentDescription = "备注与分组", tint = palette.textMuted, modifier = Modifier.size(18.dp))
                                             }
                                             if (!plugin.builtIn) {
                                                 if (confirmUninstallId == plugin.id) {
@@ -1436,9 +1497,9 @@ private fun MarketInstalledTab(
                                                 } else {
                                                     IconButton(
                                                         onClick = { confirmUninstallId = plugin.id },
-                                                        modifier = Modifier.size(28.dp),
+                                                        modifier = Modifier.size(36.dp),
                                                     ) {
-                                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "卸载", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "卸载", tint = palette.textMuted, modifier = Modifier.size(18.dp))
                                                     }
                                                 }
                                             }
@@ -2357,15 +2418,16 @@ private fun MarketChip(label: String, selected: Boolean, onClick: () -> Unit) {
         onClick = onClick,
         shape = RoundedCornerShape(8.dp),
         color = if (selected) palette.settingsNavActiveBg else palette.settingsChipBg,
-        modifier = Modifier.moPressScale(),
+        modifier = Modifier.heightIn(min = 34.dp).moPressScale(),
     ) {
-        Text(
-            text = label,
-            color = if (selected) palette.settingsNavActiveIcon else palette.textSecondary,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-        )
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)) {
+            Text(
+                text = label,
+                color = if (selected) palette.settingsNavActiveIcon else palette.textSecondary,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            )
+        }
     }
 }
 

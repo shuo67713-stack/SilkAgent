@@ -10,10 +10,14 @@ import android.os.StatFs
 import androidx.compose.runtime.Immutable
 import dev.silkagent.app.core.model.PrivilegeMode
 import dev.silkagent.app.core.model.SshHostConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.TimeUnit
@@ -74,13 +78,13 @@ class PrivilegeBridge(private val context: Context) {
 
     suspend fun probeStatus(preferred: PrivilegeMode): PrivilegeStatus = withContext(Dispatchers.IO) {
         val suBinary = SU_PATHS.firstOrNull { File(it).exists() }
-        val rootCheck = runCatching {
-            val proc = ProcessBuilder(suBinary ?: "su", "-c", "id").redirectErrorStream(true).start()
-            val finished = proc.waitFor(2500L, TimeUnit.MILLISECONDS)
-            val text = if (finished) proc.inputStream.bufferedReader().readText().trim() else ""
-            if (!finished) proc.destroyForcibly()
-            finished && proc.exitValue() == 0 && text.contains("uid=0")
-        }.getOrDefault(false)
+        val rootResult = executeCancellableProcess(
+            processFactory = { ProcessBuilder(suBinary ?: "su", "-c", "id").redirectErrorStream(true).start() },
+            channel = "Root 探测",
+            timeoutMs = 2_500L,
+            timeoutMessage = "[Root 探测超时，已终止]",
+        )
+        val rootCheck = rootResult.exitCode == 0 && rootResult.output.contains("uid=0")
 
         val rootDetail = when {
             rootCheck -> "已授权超级用户 (uid=0)"
@@ -222,76 +226,143 @@ class PrivilegeBridge(private val context: Context) {
         )
     }
 
-    private fun runStandardProcess(
+    private suspend fun runStandardProcess(
         args: List<String>,
         channel: String,
         startMs: Long,
         timeoutMs: Long,
-    ): CommandExecResult {
-        return try {
-            val proc = ProcessBuilder(args).redirectErrorStream(true).start()
-            val finished = proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
-            val text = proc.inputStream.bufferedReader().readText().take(24_000)
-            val code = if (finished) proc.exitValue() else {
-                proc.destroyForcibly()
-                124
-            }
-            val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-            CommandExecResult(
-                exitCode = code,
-                output = if (finished) text.ifBlank { "(执行完成，无输出)" } else "$text\n[执行超时，已终止]",
-                durationMs = elapsed,
-                usedChannel = channel,
-            )
-        } catch (t: Throwable) {
-            CommandExecResult(
-                exitCode = -1,
-                output = "执行失败：${t.message ?: t.javaClass.simpleName}",
-                durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
-                usedChannel = channel,
-            )
-        }
-    }
+    ): CommandExecResult = executeCancellableProcess(
+        processFactory = { ProcessBuilder(args).redirectErrorStream(true).start() },
+        channel = channel,
+        timeoutMs = timeoutMs,
+        timeoutMessage = "[执行超时，已终止]",
+        startMs = startMs,
+    )
 
-    private fun runShizukuProcess(
+    private suspend fun runShizukuProcess(
         command: String,
         startMs: Long,
         timeoutMs: Long,
     ): CommandExecResult {
-        return try {
-            val method = Shizuku::class.java.getDeclaredMethod(
+        val method = try {
+            Shizuku::class.java.getDeclaredMethod(
                 "newProcess",
                 Array<String>::class.java,
                 Array<String>::class.java,
                 String::class.java,
+            ).apply { isAccessible = true }
+        } catch (t: ReflectiveOperationException) {
+            val fallback = runStandardProcess(
+                listOf("sh", "-c", command),
+                "普通终端 (Shizuku 回退)",
+                startMs,
+                timeoutMs,
             )
-            method.isAccessible = true
-            val proc = method.invoke(null, arrayOf("sh", "-c", command), null, null) as Process
-            val finished = proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
-            val stdout = proc.inputStream.bufferedReader().readText()
-            val stderr = proc.errorStream.bufferedReader().readText()
-            val combined = buildString {
-                append(stdout)
-                if (stderr.isNotBlank()) {
-                    if (isNotEmpty()) append("\n")
-                    append(stderr)
-                }
-            }.take(24_000)
-            val code = if (finished) proc.exitValue() else {
-                proc.destroyForcibly()
-                124
-            }
-            CommandExecResult(
-                exitCode = code,
-                output = if (finished) combined.ifBlank { "(Shizuku 执行完成，无输出)" } else "$combined\n[执行超时]",
-                durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
-                usedChannel = "Shizuku",
-            )
-        } catch (t: Throwable) {
-            val fallback = runStandardProcess(listOf("sh", "-c", command), "普通终端 (Shizuku 回退)", startMs, timeoutMs)
-            fallback.copy(
-                output = "[Shizuku 通道提示: ${t.cause?.message ?: t.message}]\n${fallback.output}"
-            )
+            return fallback.copy(output = "[Shizuku 通道提示: ${t.cause?.message ?: t.message}]\n${fallback.output}")
         }
+        return executeCancellableProcess(
+            // Acquire and release within the same interruptible block. Never
+            // retry a command when the remote launch outcome is unknown.
+            processFactory = { method.invoke(null, arrayOf("sh", "-c", command), null, null) as Process },
+            channel = "Shizuku",
+            timeoutMs = timeoutMs,
+            timeoutMessage = "[执行超时]",
+            startMs = startMs,
+        )
     }
+}
+
+internal suspend fun executeCancellableProcess(
+    processFactory: () -> Process,
+    channel: String,
+    timeoutMs: Long,
+    timeoutMessage: String,
+    startMs: Long = System.currentTimeMillis(),
+): CommandExecResult {
+    return try {
+        runInterruptible(Dispatchers.IO) {
+            val process = processFactory()
+            val output = BoundedProcessOutput(MAX_PROCESS_OUTPUT_BYTES)
+            val readers = mutableListOf<Thread>()
+            try {
+                for (stream in listOf(process.inputStream, process.errorStream)) {
+                    readers += Thread {
+                        try {
+                            stream.use { input ->
+                                val buffer = ByteArray(8 * 1024)
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    output.append(buffer, count)
+                                }
+                            }
+                        } catch (_: IOException) {
+                            // Cancellation closes the streams to release blocked readers.
+                        }
+                    }.apply {
+                        name = "silk-process-output"
+                        isDaemon = true
+                        start()
+                    }
+                }
+                runCatching { process.outputStream.close() }
+                val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+                if (!finished) {
+                    process.destroyForcibly()
+                    try {
+                        process.waitFor(250L, TimeUnit.MILLISECONDS)
+                    } catch (interrupted: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw interrupted
+                    }
+                }
+                readers.forEach { it.join(500L) }
+                if (readers.any { it.isAlive }) {
+                    runCatching { process.inputStream.close() }
+                    runCatching { process.errorStream.close() }
+                    readers.filter { it.isAlive }.forEach(Thread::interrupt)
+                    readers.forEach { it.join(100L) }
+                }
+                val text = output.text().trimEnd()
+                CommandExecResult(
+                    exitCode = if (finished) process.exitValue() else 124,
+                    output = if (finished) text.ifBlank { "(执行完成，无输出)" } else {
+                        listOf(text, timeoutMessage).filter { it.isNotBlank() }.joinToString("\n")
+                    },
+                    durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
+                    usedChannel = channel,
+                )
+            } finally {
+                if (process.isAlive) runCatching { process.destroyForcibly() }
+                runCatching { process.outputStream.close() }
+                runCatching { process.inputStream.close() }
+                runCatching { process.errorStream.close() }
+                readers.filter { it.isAlive }.forEach(Thread::interrupt)
+            }
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (t: Throwable) {
+        CommandExecResult(
+            exitCode = -1,
+            output = "执行失败：${t.message ?: t.javaClass.simpleName}",
+            durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
+            usedChannel = channel,
+        )
+    }
+}
+
+private const val MAX_PROCESS_OUTPUT_BYTES = 24_000
+
+private class BoundedProcessOutput(private val limit: Int) {
+    private val output = ByteArrayOutputStream(limit)
+
+    @Synchronized
+    fun append(bytes: ByteArray, count: Int) {
+        val remaining = limit - output.size()
+        if (remaining > 0) output.write(bytes, 0, minOf(remaining, count))
+    }
+
+    @Synchronized
+    fun text(): String = String(output.toByteArray(), Charsets.UTF_8)
 }

@@ -2,6 +2,7 @@ package dev.silkagent.app.core.model
 
 import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
+import java.util.Locale
 
 enum class ProviderProtocol(val displayName: String) {
     OPENAI_COMPATIBLE("OpenAI Chat Completions"),
@@ -239,12 +240,14 @@ object ModelCatalogHelper {
         for (entry in raw) {
             val trimmed = entry.trim()
             if (trimmed.isEmpty()) continue
-            val key = trimmed.lowercase()
+            val key = trimmed.lowercase(Locale.ROOT)
             if (!seen.containsKey(key)) {
                 seen[key] = trimmed
             }
         }
-        return seen.values.sortedWith(String.CASE_INSENSITIVE_ORDER)
+        return seen.values.sortedWith(
+            compareBy<String>({ it.lowercase(Locale.ROOT) }, { it })
+        )
     }
 
     fun isLocalUrl(url: String): Boolean {
@@ -267,17 +270,70 @@ object ModelCatalogHelper {
             .trim()
     }
 
-    fun activeProviderLabel(settings: AppSettings): String {
-        if (settings.activeChannelId.isNotBlank()) {
-            settings.savedChannels.firstOrNull { it.id == settings.activeChannelId }?.name
-                ?.takeIf { it.isNotBlank() }
-                ?.let { return it }
+    private fun normalizedBaseUrl(baseUrl: String): String {
+        val raw = baseUrl.trim()
+        val suffixBoundary = raw.indexOfAny(charArrayOf('?', '#'))
+        val value = if (suffixBoundary < 0) {
+            raw.trimEnd('/')
+        } else {
+            raw.substring(0, suffixBoundary).trimEnd('/') + raw.substring(suffixBoundary)
         }
-        settings.savedChannels.firstOrNull {
-            it.config.baseUrl.equals(settings.provider.baseUrl, ignoreCase = true) &&
-                it.config.protocol == settings.provider.protocol &&
-                settings.provider.baseUrl.isNotBlank()
-        }?.name?.takeIf { it.isNotBlank() }?.let { return it }
+        val schemeSeparator = value.indexOf("://")
+        if (schemeSeparator <= 0) return value
+
+        val scheme = value.substring(0, schemeSeparator).lowercase(Locale.ROOT)
+        val remainder = value.substring(schemeSeparator + 3)
+        val authorityEnd = remainder.indexOfFirst { it == '/' || it == '?' || it == '#' }
+            .let { if (it < 0) remainder.length else it }
+        val authority = remainder.substring(0, authorityEnd)
+        val suffix = remainder.substring(authorityEnd)
+        val userInfoEnd = authority.lastIndexOf('@')
+        val normalizedAuthority = if (userInfoEnd >= 0) {
+            authority.substring(0, userInfoEnd + 1) + authority.substring(userInfoEnd + 1).lowercase(Locale.ROOT)
+        } else {
+            authority.lowercase(Locale.ROOT)
+        }
+        return "$scheme://$normalizedAuthority$suffix"
+    }
+
+    internal fun hasSameProviderIdentity(first: ProviderConfig, second: ProviderConfig): Boolean {
+        if (first.baseUrl.isBlank() || second.baseUrl.isBlank()) return false
+        return first.protocol == second.protocol &&
+            normalizedBaseUrl(first.baseUrl) == normalizedBaseUrl(second.baseUrl) &&
+            first.customPath.trim() == second.customPath.trim() &&
+            first.apiKey == second.apiKey &&
+            first.customHeaders.trim() == second.customHeaders.trim()
+    }
+
+    private fun activeSavedChannel(settings: AppSettings): SavedChannelProfile? {
+        val activeId = settings.activeChannelId.trim()
+        return if (activeId.isNotEmpty()) {
+            settings.savedChannels.firstOrNull { it.id == activeId }
+        } else {
+            // Legacy settings can match multiple profiles. Use saved order as the tie-breaker.
+            settings.savedChannels.firstOrNull { hasSameProviderIdentity(it.config, settings.provider) }
+        }
+    }
+
+    internal fun resolveActiveSavedChannelId(settings: AppSettings): String? = activeSavedChannel(settings)?.id
+
+    /**
+     * Returns the saved channel configuration and only folds in runtime catalog data when the
+     * active provider still identifies the same endpoint and credentials. Channel model IDs and
+     * the selected model remain owned by the saved profile.
+     */
+    fun effectiveChannelConfig(settings: AppSettings, channel: SavedChannelProfile): ProviderConfig {
+        if (activeSavedChannel(settings) != channel || !hasSameProviderIdentity(channel.config, settings.provider)) {
+            return channel.config
+        }
+        return channel.config.copy(
+            models = cleanModelList(channel.config.models + settings.provider.models),
+            model = channel.config.model.ifBlank { settings.provider.model },
+        )
+    }
+
+    fun activeProviderLabel(settings: AppSettings): String {
+        activeSavedChannel(settings)?.name?.takeIf { it.isNotBlank() }?.let { return it }
 
         if (settings.provider.displayName.isNotBlank()) return settings.provider.displayName
         val host = hostLabel(settings.provider.baseUrl)
@@ -307,24 +363,14 @@ object ModelCatalogHelper {
 
     fun buildModelGroups(settings: AppSettings): List<ProviderModelGroup> {
         val groups = mutableListOf<ProviderModelGroup>()
+        val activeChannel = activeSavedChannel(settings)
         var matchedActive = false
 
         for (ch in settings.savedChannels) {
-            val isActive = (settings.activeChannelId.isNotBlank() && ch.id == settings.activeChannelId) ||
-                (settings.activeChannelId.isBlank() &&
-                    settings.provider.baseUrl.isNotBlank() &&
-                    ch.config.baseUrl.equals(settings.provider.baseUrl, ignoreCase = true) &&
-                    ch.config.protocol == settings.provider.protocol)
+            val isActive = !matchedActive && ch === activeChannel
             if (isActive) matchedActive = true
 
-            val mergedConfig = if (isActive) {
-                ch.config.copy(
-                    models = cleanModelList(ch.config.models + settings.provider.models),
-                    model = settings.provider.model.ifBlank { ch.config.model },
-                )
-            } else {
-                ch.config
-            }
+            val mergedConfig = if (isActive) effectiveChannelConfig(settings, ch) else ch.config
             val models = modelsForConfig(mergedConfig)
             if (models.isNotEmpty() || isConfigured(mergedConfig)) {
                 groups += ProviderModelGroup(

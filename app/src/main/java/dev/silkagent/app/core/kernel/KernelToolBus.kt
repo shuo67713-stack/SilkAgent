@@ -4,9 +4,11 @@ import dev.silkagent.app.core.model.AgentPermissionMode
 import dev.silkagent.app.core.model.AppSettings
 import dev.silkagent.app.core.model.PluginIds
 import dev.silkagent.app.core.privilege.PrivilegeBridge
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -17,15 +19,22 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
+import java.io.Reader
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class LocalPortService(
     val port: Int,
@@ -48,10 +57,16 @@ data class KernelToolSpec(
  * - Scans local 127.0.0.1 AI engine ports in parallel
  */
 class KernelToolBus(
-    private val privilegeBridge: PrivilegeBridge,
+    private val privilegeBridge: PrivilegeBridge?,
     private val httpClient: OkHttpClient = defaultFetchClient(),
 ) {
+    internal constructor(httpClient: OkHttpClient) : this(null, httpClient)
+
     private val json = Json { ignoreUnknownKeys = true }
+
+    private fun bridge(): PrivilegeBridge = requireNotNull(privilegeBridge) {
+        "此工具执行需要 PrivilegeBridge"
+    }
 
     fun activeTools(settings: AppSettings): List<KernelToolSpec> {
         val enabled = settings.enabledPlugins
@@ -196,23 +211,34 @@ class KernelToolBus(
         settings: AppSettings,
         onAddTask: suspend (String) -> Unit,
         onAddMemory: suspend (String, String) -> Unit,
+        approvalGranted: Boolean = false,
     ): String {
-        val argsObj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
+        if (activeTools(settings).none { it.name == name }) {
+            return "工具未启用或未注册，已拒绝执行：$name"
+        }
+        if (requiresUserApproval(name, settings.permissionMode) && !approvalGranted) {
+            return "该工具需要用户批准，当前调用未获批准：$name"
+        }
+        val argsObj = runCatching { json.parseToJsonElement(argumentsJson.ifBlank { "{}" }).jsonObject }.getOrNull()
+            ?: return "工具参数格式无效，未执行"
+        if (argsObj.values.any { it !is kotlinx.serialization.json.JsonPrimitive || !it.isString }) {
+            return "工具参数必须是字符串，未执行"
+        }
         return when (name) {
             "device_snapshot" -> {
-                val snap = privilegeBridge.collectDeviceSnapshot()
-                val priv = privilegeBridge.probeStatus(settings.privilegeMode)
+                val snap = bridge().collectDeviceSnapshot()
+                val priv = bridge().probeStatus(settings.privilegeMode)
                 val ports = if (snap.openLocalPorts.isEmpty()) "无" else snap.openLocalPorts.joinToString(", ")
                 "设备：${snap.modelName} | 系统：${snap.androidVersion} | 架构：${snap.abi} | 电量：${snap.batteryPercent}% | 内存：${snap.ramUsedMb}/${snap.ramTotalMb}MB | 可用存储：${String.format(Locale.US, "%.1f", snap.storageFreeGb)}GB | 权限通道：${priv.activeChannelLabel} | 本机开放端口：$ports"
             }
 
             "web_fetch" -> {
-                val url = argsObj?.get("url")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val url = argsObj.get("url")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 if (url.isEmpty()) "缺少 url 参数" else fetchReadableWebPage(url)
             }
 
             "task_add" -> {
-                val title = argsObj?.get("title")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val title = argsObj.get("title")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 if (title.isEmpty()) {
                     "缺少 title 参数"
                 } else {
@@ -222,8 +248,8 @@ class KernelToolBus(
             }
 
             "memory_save" -> {
-                val content = argsObj?.get("content")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val title = argsObj?.get("title")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val content = argsObj.get("content")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val title = argsObj.get("title")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 if (content.isEmpty()) {
                     "缺少 content 参数"
                 } else {
@@ -233,11 +259,11 @@ class KernelToolBus(
             }
 
             "shell_exec" -> {
-                val cmd = argsObj?.get("command")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val cmd = argsObj.get("command")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 if (cmd.isEmpty()) {
                     "缺少 command 参数"
                 } else {
-                    val res = privilegeBridge.executeCommand(cmd, settings.privilegeMode)
+                    val res = bridge().executeCommand(cmd, settings.privilegeMode)
                     "[通道: ${res.usedChannel} | 退出码: ${res.exitCode} | ${res.durationMs}ms]\n${res.output.take(4000)}"
                 }
             }
@@ -248,7 +274,7 @@ class KernelToolBus(
                         pluginToolName(it.id, isCli = it.shellCommandTemplate.isNotBlank()) == name
                 }
                 if (matchedCustom != null) {
-                    val inputVal = argsObj?.get("input")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val inputVal = argsObj.get("input")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     executeCustomPluginTool(matchedCustom, inputVal, settings)
                 } else {
                     "未注册的工具：$name"
@@ -265,12 +291,12 @@ class KernelToolBus(
         if (plugin.shellCommandTemplate.isNotBlank()) {
             val safeInput = input.replace("\"", "\\\"").replace("`", "")
             val cmd = plugin.shellCommandTemplate.replace("{{input}}", safeInput)
-            val res = privilegeBridge.executeCommand(cmd, settings.privilegeMode)
+            val res = bridge().executeCommand(cmd, settings.privilegeMode)
             return "[插件 ${plugin.name} · ${res.usedChannel} · exit=${res.exitCode}]\n${res.output.take(4000)}"
         }
         if (plugin.endpointUrl.isNotBlank()) {
-            return withContext(Dispatchers.IO) {
-                runCatching {
+            return try {
+                withContext(Dispatchers.IO) {
                     val encoded = URLEncoder.encode(input, "UTF-8")
                     val resolvedUrl = if (plugin.endpointUrl.contains("{{input}}")) {
                         plugin.endpointUrl.replace("{{input}}", encoded)
@@ -289,11 +315,15 @@ class KernelToolBus(
                     } else {
                         reqBuilder.get()
                     }
-                    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                        val body = resp.body?.string()?.take(5000).orEmpty()
+                    httpClient.newCall(reqBuilder.build()).awaitMappedResponse { resp ->
+                        val body = resp.body?.charStream()?.use { it.readBounded(5000) }.orEmpty()
                         if (!resp.isSuccessful) "HTTP ${resp.code}: $body" else body.ifBlank { "调用成功（空响应）" }
                     }
-                }.getOrElse { t -> "插件请求异常：${t.message ?: t.javaClass.simpleName}" }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                "插件请求异常：${t.message ?: t.javaClass.simpleName}"
             }
         }
         return "插件 ${plugin.name} 未声明可执行端点"
@@ -304,21 +334,24 @@ class KernelToolBus(
 
     suspend fun fetchReadableWebPage(rawUrl: String): String = withContext(Dispatchers.IO) {
         val url = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) rawUrl else "https://$rawUrl"
-        runCatching {
+        try {
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", "SilkAgent/0.5 (Android)")
                 .get()
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
+            httpClient.newCall(req).awaitMappedResponse { resp ->
                 if (!resp.isSuccessful) {
-                    return@use "抓取失败：HTTP ${resp.code} ${resp.message}"
+                    "抓取失败：HTTP ${resp.code} ${resp.message}"
+                } else {
+                    val html = resp.body?.charStream()?.use { it.readBounded(180_000) }.orEmpty()
+                    val text = stripHtmlToReadableText(html)
+                    if (text.isBlank()) "网页可访问，但未提取到可读文本" else text.take(5500)
                 }
-                val html = resp.body?.string()?.take(180_000).orEmpty()
-                val text = stripHtmlToReadableText(html)
-                if (text.isBlank()) "网页可访问，但未提取到可读文本" else text.take(5500)
             }
-        }.getOrElse { t ->
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
             "网页抓取异常：${t.message ?: t.javaClass.simpleName}"
         }
     }
@@ -389,4 +422,35 @@ class KernelToolBus(
             .followRedirects(true)
             .build()
     }
+}
+
+private suspend fun <T> Call.awaitMappedResponse(transform: (Response) -> T): T =
+    suspendCancellableCoroutine { continuation ->
+        val call = this
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) runCatching { continuation.resumeWithException(e) }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val value = response.use(transform)
+                    if (continuation.isActive) runCatching { continuation.resume(value) }
+                } catch (t: Throwable) {
+                    if (continuation.isActive) runCatching { continuation.resumeWithException(t) }
+                }
+            }
+        })
+    }
+
+private fun Reader.readBounded(maxChars: Int): String {
+    val output = StringBuilder(minOf(maxChars, 8192))
+    val buffer = CharArray(8192)
+    while (output.length < maxChars) {
+        val count = read(buffer, 0, minOf(buffer.size, maxChars - output.length))
+        if (count < 0) break
+        output.append(buffer, 0, count)
+    }
+    return output.toString()
 }

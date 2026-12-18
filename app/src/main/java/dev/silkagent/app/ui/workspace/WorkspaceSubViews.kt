@@ -13,12 +13,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -78,10 +81,13 @@ import dev.silkagent.app.core.privilege.DeviceSnapshot
 import dev.silkagent.app.core.privilege.PrivilegeStatus
 import dev.silkagent.app.ui.motion.moPressScale
 import dev.silkagent.app.ui.theme.LocalSilkPalette
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
+
+private val TRAJECTORY_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
 /**
  * Core view: Execution Trajectory timeline (推理耗时、速率与工具调用记录).
@@ -92,14 +98,14 @@ fun TrajectoryView(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSilkPalette.current
-    val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     if (messages.isEmpty()) {
-        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(modifier = modifier.fillMaxSize().padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
             Text(
                 text = "暂无执行轨迹，发送消息后将在此记录每轮推理耗时与工具调用",
                 color = palette.textMuted,
                 fontSize = 13.5.sp,
+                lineHeight = 21.sp,
             )
         }
         return
@@ -107,7 +113,7 @@ fun TrajectoryView(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 18.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -142,7 +148,9 @@ fun TrajectoryView(
                             )
                         }
                         Text(
-                            text = timeFmt.format(Date(msg.createdAt)),
+                            text = Instant.ofEpochMilli(msg.createdAt)
+                                .atZone(ZoneId.systemDefault())
+                                .format(TRAJECTORY_TIME_FORMATTER),
                             color = palette.textMuted,
                             fontSize = 11.5.sp,
                             fontFamily = FontFamily.Monospace,
@@ -227,7 +235,7 @@ fun ContextInsightView(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 18.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -362,7 +370,7 @@ fun TaskBoardView(
     val doneCount = tasks.count { it.done }
 
     Column(
-        modifier = modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp),
+        modifier = modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(modifier = Modifier.widthIn(max = 820.dp).fillMaxSize()) {
@@ -402,17 +410,17 @@ fun TaskBoardView(
                         modifier = Modifier.moPressScale(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.heightIn(min = 38.dp).padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = "添加任务",
-                                tint = palette.userBubbleText,
+                                tint = Color.White,
                                 modifier = Modifier.size(16.dp),
                             )
-                            Text("添加", color = palette.userBubbleText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("添加", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -469,13 +477,13 @@ fun TaskBoardView(
                                 )
                                 IconButton(
                                     onClick = { onDeleteTask(task.id) },
-                                    modifier = Modifier.size(28.dp),
+                                    modifier = Modifier.size(38.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.DeleteOutline,
                                         contentDescription = "删除任务",
                                         tint = palette.textMuted,
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = Modifier.size(18.dp),
                                     )
                                 }
                             }
@@ -517,7 +525,7 @@ fun SshWorkspaceView(
     }
 
     Column(
-        modifier = modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp),
+        modifier = modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(modifier = Modifier.widthIn(max = 860.dp).fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -584,12 +592,17 @@ fun SshWorkspaceView(
                                     Text(host.label, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                     Text("${host.user}@${host.host}:${host.port}", color = palette.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                                 }
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = "移除主机",
-                                    tint = palette.textMuted,
-                                    modifier = Modifier.size(15.dp).clickable { onDeleteHost(host.id) },
-                                )
+                                IconButton(
+                                    onClick = { onDeleteHost(host.id) },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "移除主机",
+                                        tint = palette.textMuted,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -624,9 +637,9 @@ fun SshWorkspaceView(
                                 color = palette.accent,
                                 modifier = Modifier.moPressScale(),
                             ) {
-                                Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = palette.userBubbleText, modifier = Modifier.size(16.dp))
-                                    Text("执行", color = palette.userBubbleText, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                Row(modifier = Modifier.heightIn(min = 38.dp).padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Text("执行", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                                 }
                             }
                         }
@@ -634,11 +647,15 @@ fun SshWorkspaceView(
                 }
             }
 
+            val reversedSshLogs = remember(logs) { logs.asReversed() }
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(logs.reversed()) { (cmd, res) ->
+                itemsIndexed(
+                    items = reversedSshLogs,
+                    key = { index, (cmd, res) -> "ssh_${logs.size - index}_${cmd.hashCode()}_${res.durationMs}" },
+                ) { _, (cmd, res) ->
                     TerminalResultCard(title = cmd, result = res)
                 }
             }
@@ -730,7 +747,7 @@ fun PrivilegeTerminalView(
     }
 
     Column(
-        modifier = modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp),
+        modifier = modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(modifier = Modifier.widthIn(max = 860.dp).fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -758,7 +775,7 @@ fun PrivilegeTerminalView(
                                     color = palette.accent,
                                     modifier = Modifier.moPressScale(),
                                 ) {
-                                    Text("授权 Shizuku", color = palette.userBubbleText, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                                    Text("授权 Shizuku", color = Color.White, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp))
                                 }
                             }
                             Surface(
@@ -840,16 +857,20 @@ fun PrivilegeTerminalView(
                         color = palette.accent,
                         modifier = Modifier.moPressScale(),
                     ) {
-                        Text("运行", color = palette.userBubbleText, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                        Text("运行", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
                     }
                 }
             }
 
+            val reversedTermLogs = remember(logs) { logs.asReversed() }
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(logs.reversed()) { (cmd, res) ->
+                itemsIndexed(
+                    items = reversedTermLogs,
+                    key = { index, (cmd, res) -> "term_${logs.size - index}_${cmd.hashCode()}_${res.durationMs}" },
+                ) { _, (cmd, res) ->
                     TerminalResultCard(title = "$ $cmd", result = res)
                 }
             }
@@ -891,12 +912,17 @@ private fun TerminalResultCard(
                         color = if (result.exitCode == 0) palette.success else palette.danger,
                         fontSize = 11.sp,
                     )
-                    Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "复制输出",
-                        tint = palette.textMuted,
-                        modifier = Modifier.size(14.dp).clickable { clipboard.setText(AnnotatedString(result.output)) },
-                    )
+                    IconButton(
+                        onClick = { clipboard.setText(AnnotatedString(result.output)) },
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "复制输出",
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
             Text(
@@ -925,7 +951,7 @@ fun MemoryVaultView(
     var contentDraft by remember { mutableStateOf("") }
 
     Column(
-        modifier = modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp),
+        modifier = modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(modifier = Modifier.widthIn(max = 820.dp).fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -986,8 +1012,8 @@ fun MemoryVaultView(
                                     Text(note.title, color = palette.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                                     Text(note.content, color = palette.textSecondary, fontSize = 13.sp, lineHeight = 19.sp)
                                 }
-                                IconButton(onClick = { onDeleteMemory(note.id) }, modifier = Modifier.size(28.dp)) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除记忆", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                                IconButton(onClick = { onDeleteMemory(note.id) }, modifier = Modifier.size(38.dp)) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除记忆", tint = palette.textMuted, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }

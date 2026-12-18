@@ -4,12 +4,15 @@ import androidx.compose.runtime.Immutable
 import dev.silkagent.app.core.model.CustomPluginSpec
 import dev.silkagent.app.core.model.PluginIds
 import dev.silkagent.app.core.model.WorkspaceViewTab
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -200,6 +203,7 @@ class SilkMicroKernel {
     val backgroundDispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(2)
 
     private val runningJobs = ConcurrentHashMap<String, Job>()
+    private val jobsLock = Any()
     private val completedCount = AtomicInteger(0)
     private val failedCount = AtomicInteger(0)
 
@@ -207,7 +211,9 @@ class SilkMicroKernel {
     val metrics: StateFlow<KernelMetrics> = _metrics.asStateFlow()
 
     fun updateActivePluginCount(count: Int) {
-        _metrics.value = _metrics.value.copy(activePluginCount = count)
+        synchronized(jobsLock) {
+            _metrics.value = _metrics.value.copy(activePluginCount = count)
+        }
     }
 
     fun schedule(
@@ -216,38 +222,52 @@ class SilkMicroKernel {
         timeoutMs: Long = 30_000L,
         block: suspend () -> Unit,
     ): Job {
-        runningJobs.remove(taskId)?.cancel()
         val dispatcher = when (lane) {
             KernelLane.STREAM_TRANSPORT -> streamDispatcher
             KernelLane.TOOL_EXEC -> toolDispatcher
             KernelLane.BACKGROUND -> backgroundDispatcher
         }
-        val job = kernelScope.launch(dispatcher) {
+        val job = kernelScope.launch(dispatcher, start = CoroutineStart.LAZY) {
             try {
                 withTimeout(timeoutMs) { block() }
                 completedCount.incrementAndGet()
+            } catch (_: TimeoutCancellationException) {
+                failedCount.incrementAndGet()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Throwable) {
                 failedCount.incrementAndGet()
-            } finally {
-                runningJobs.remove(taskId)
+            }
+        }
+        // Also retire jobs cancelled by the caller before their first dispatch.
+        job.invokeOnCompletion {
+            synchronized(jobsLock) {
+                runningJobs.remove(taskId, job)
                 publishMetrics()
             }
         }
-        runningJobs[taskId] = job
-        publishMetrics()
+        synchronized(jobsLock) {
+            runningJobs.put(taskId, job)?.cancel()
+            job.start()
+            publishMetrics()
+        }
         return job
     }
 
     fun cancelTask(taskId: String) {
-        runningJobs.remove(taskId)?.cancel()
-        publishMetrics()
+        synchronized(jobsLock) {
+            runningJobs.remove(taskId)?.cancel()
+            publishMetrics()
+        }
     }
 
     private fun publishMetrics() {
-        _metrics.value = _metrics.value.copy(
-            activeJobs = runningJobs.size,
-            completedJobs = completedCount.get(),
-            failedJobs = failedCount.get(),
-        )
+        synchronized(jobsLock) {
+            _metrics.value = _metrics.value.copy(
+                activeJobs = runningJobs.size,
+                completedJobs = completedCount.get(),
+                failedJobs = failedCount.get(),
+            )
+        }
     }
 }

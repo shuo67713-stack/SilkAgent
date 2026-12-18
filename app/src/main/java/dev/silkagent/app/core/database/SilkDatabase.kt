@@ -12,13 +12,19 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Upsert
+import androidx.room.withTransaction
+import dev.silkagent.app.core.model.ChatAttachment
 import dev.silkagent.app.core.model.ChatMessage
 import dev.silkagent.app.core.model.ChatSession
 import dev.silkagent.app.core.model.MessageRole
 import dev.silkagent.app.core.model.SessionTaskItem
 import dev.silkagent.app.core.model.ToolCallItem
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -96,7 +102,7 @@ interface SessionDao {
     )
     fun search(query: String): Flow<List<SessionEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsert(session: SessionEntity)
 
     @Query("UPDATE sessions SET title = :title, updatedAt = :updatedAt WHERE id = :sessionId")
@@ -114,13 +120,13 @@ interface SessionDao {
 
 @Dao
 interface MessageDao {
-    @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY createdAt ASC")
+    @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY createdAt ASC, rowid ASC")
     fun observeBySession(sessionId: String): Flow<List<MessageEntity>>
 
-    @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY createdAt ASC")
+    @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY createdAt ASC, rowid ASC")
     suspend fun listBySession(sessionId: String): List<MessageEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsert(message: MessageEntity)
 
     @Query("DELETE FROM messages WHERE sessionId = :sessionId")
@@ -132,8 +138,11 @@ interface TaskDao {
     @Query("SELECT * FROM session_tasks WHERE sessionId = :sessionId ORDER BY createdAt ASC")
     fun observeBySession(sessionId: String): Flow<List<TaskEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsert(task: TaskEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertOnce(task: TaskEntity)
 
     @Query("UPDATE session_tasks SET done = :done WHERE id = :taskId")
     suspend fun setDone(taskId: String, done: Boolean)
@@ -143,14 +152,15 @@ interface TaskDao {
 }
 
 @Database(
-    entities = [SessionEntity::class, MessageEntity::class, TaskEntity::class],
-    version = 2,
+    entities = [SessionEntity::class, MessageEntity::class, TaskEntity::class, DraftEntity::class, AttachmentPart::class],
+    version = 3,
     exportSchema = false,
 )
 abstract class SilkDatabase : RoomDatabase() {
     abstract fun sessionDao(): SessionDao
     abstract fun messageDao(): MessageDao
     abstract fun taskDao(): TaskDao
+    abstract fun draftDao(): DraftDao
 
     companion object {
         @Volatile
@@ -162,7 +172,7 @@ abstract class SilkDatabase : RoomDatabase() {
                     context.applicationContext,
                     SilkDatabase::class.java,
                     "silk_agent.db",
-                ).fallbackToDestructiveMigration().build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
             }
         }
     }
@@ -178,14 +188,67 @@ class ChatRepository(private val db: SilkDatabase) {
 
     fun observeMessages(sessionId: String): Flow<List<ChatMessage>> {
         return db.messageDao().observeBySession(sessionId).map { list -> list.map { it.toModel(json) } }
+            .flowOn(Dispatchers.Default)
     }
 
     fun observeTasks(sessionId: String): Flow<List<SessionTaskItem>> {
         return db.taskDao().observeBySession(sessionId).map { list -> list.map { it.toModel() } }
     }
 
-    suspend fun getMessages(sessionId: String): List<ChatMessage> {
-        return db.messageDao().listBySession(sessionId).map { it.toModel(json) }
+    suspend fun getMessages(sessionId: String): List<ChatMessage> = withContext(Dispatchers.Default) {
+        db.messageDao().listBySession(sessionId).map { it.toModel(json) }
+    }
+
+    internal suspend fun loadDraft(key: String): ChatDraft = db.withTransaction {
+        ChatDraft(db.draftDao().get(key)?.text.orEmpty(), db.draftDao().parts(key).restoreAttachments())
+    }
+
+    internal suspend fun loadAttachments(messageId: String): List<ChatAttachment> = withContext(Dispatchers.Default) {
+        db.draftDao().parts("message:$messageId").restoreAttachments()
+    }
+
+    private suspend fun storeAttachments(owner: String, attachments: List<ChatAttachment>) {
+        db.draftDao().clearParts(owner)
+        attachments.forEachIndexed { index, attachment ->
+            for (part in attachment.parts(owner, index)) db.draftDao().insert(part)
+        }
+    }
+
+    internal suspend fun saveDraft(key: String, draft: ChatDraft, filesChanged: Boolean) = db.withTransaction {
+        if (draft.text.isEmpty()) db.draftDao().clear(key) else db.draftDao().put(DraftEntity(key, draft.text))
+        if (filesChanged) storeAttachments(key, draft.attachments)
+    }
+
+    // Sending consumes only the captured draft. A failed transaction must leave
+    // it recoverable and must not create a session or dispatch a network request.
+    internal suspend fun appendUser(
+        message: ChatMessage,
+        newSession: ChatSession?,
+        attachments: List<ChatAttachment>,
+        key: String,
+        remaining: ChatDraft,
+    ) = db.withTransaction {
+        if (newSession != null) db.sessionDao().upsert(newSession.toEntity())
+        db.messageDao().upsert(message.toEntity(json))
+        if (attachments.isNotEmpty()) storeAttachments("message:${message.id}", attachments)
+        db.sessionDao().touch(message.sessionId, message.createdAt)
+        if (newSession != null) saveDraft(key, ChatDraft(), filesChanged = true)
+        saveDraft(draftKey(message.sessionId, ""), remaining, filesChanged = true)
+    }
+
+    internal suspend fun createWithDraft(session: ChatSession, oldKey: String, draft: ChatDraft) = db.withTransaction {
+        db.sessionDao().upsert(session.toEntity())
+        saveDraft(oldKey, ChatDraft(), filesChanged = true)
+        saveDraft(draftKey(session.id, ""), draft, filesChanged = true)
+    }
+
+    internal suspend fun appendReply(message: ChatMessage) = db.withTransaction {
+        db.messageDao().upsert(message.toEntity(json))
+        db.sessionDao().touch(message.sessionId, System.currentTimeMillis())
+    }
+
+    internal suspend fun insertTaskOnce(task: SessionTaskItem) {
+        db.taskDao().insertOnce(task.toEntity())
     }
 
     suspend fun upsertSession(session: ChatSession) {
@@ -204,7 +267,11 @@ class ChatRepository(private val db: SilkDatabase) {
         db.sessionDao().setPinned(sessionId, pinned)
     }
 
-    suspend fun deleteSession(sessionId: String) {
+    suspend fun deleteSession(sessionId: String) = db.withTransaction {
+        val owner = draftKey(sessionId, "")
+        db.draftDao().clear(owner)
+        db.draftDao().clearParts(owner)
+        db.draftDao().clearSessionParts(sessionId)
         db.sessionDao().deleteById(sessionId)
     }
 

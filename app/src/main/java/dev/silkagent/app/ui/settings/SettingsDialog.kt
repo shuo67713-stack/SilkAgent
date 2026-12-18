@@ -22,12 +22,17 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -92,10 +97,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -149,6 +158,8 @@ import dev.silkagent.app.ui.motion.moRiseIn
 import dev.silkagent.app.ui.motion.moTickBounce
 import dev.silkagent.app.ui.theme.LocalSilkPalette
 import dev.silkagent.app.ui.theme.SilkThemeCatalog
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
@@ -243,25 +254,30 @@ fun SettingsOverlay(
             },
             modifier = Modifier.align(Alignment.Center),
         ) {
-            SettingsModalContent(
-                isWide = isWide,
-                initialSection = initialSection,
-                settings = settings,
-                stats = stats,
-                marketCatalog = marketCatalog,
-                marketCallbacks = marketCallbacks,
-                onUpdateSettings = onUpdateSettings,
-                onTestConnection = onTestConnection,
-                onFetchModels = onFetchModels,
-                onScanLocalEngines = onScanLocalEngines,
-                onRefreshPrivilege = onRefreshPrivilege,
-                onRequestShizuku = onRequestShizuku,
-                onToast = onToast,
-                onDismiss = onDismiss,
-            )
+            CompositionLocalProvider(LocalSettingsVisible provides visible) {
+                SettingsModalContent(
+                    isWide = isWide,
+                    initialSection = initialSection,
+                    settings = settings,
+                    stats = stats,
+                    marketCatalog = marketCatalog,
+                    marketCallbacks = marketCallbacks,
+                    onUpdateSettings = onUpdateSettings,
+                    onTestConnection = onTestConnection,
+                    onFetchModels = onFetchModels,
+                    onScanLocalEngines = onScanLocalEngines,
+                    onRefreshPrivilege = onRefreshPrivilege,
+                    onRequestShizuku = onRequestShizuku,
+                    onToast = onToast,
+                    onDismiss = onDismiss,
+                )
+            }
         }
     }
 }
+
+// AnimatedVisibility retains exiting editors. Cancel jobs at the start of the exit.
+private val LocalSettingsVisible = compositionLocalOf { true }
 
 @Composable
 private fun SettingsModalContent(
@@ -356,12 +372,13 @@ private fun SettingsModalContent(
 
     val containerModifier = if (isWide) {
         Modifier
+            .imePadding()
             .padding(horizontal = 28.dp, vertical = 24.dp)
             .widthIn(max = 1060.dp)
             .fillMaxWidth(0.9f)
             .fillMaxHeight(0.88f)
     } else {
-        Modifier.fillMaxSize()
+        Modifier.fillMaxSize().imePadding()
     }
 
     Surface(
@@ -516,7 +533,7 @@ private fun SettingsLeftRail(
             shape = RoundedCornerShape(9.dp),
             color = palette.settingsCard,
             border = BorderStroke(1.dp, palette.settingsCardBorder),
-            modifier = Modifier.fillMaxWidth().height(36.dp),
+            modifier = Modifier.fillMaxWidth().height(40.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
@@ -526,7 +543,7 @@ private fun SettingsLeftRail(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = null,
                     tint = palette.textMuted,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(16.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Box(modifier = Modifier.weight(1f)) {
@@ -543,14 +560,20 @@ private fun SettingsLeftRail(
                     )
                 }
                 if (searchQuery.isNotEmpty()) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "清除",
-                        tint = palette.textMuted,
+                    Box(
                         modifier = Modifier
-                            .size(14.dp)
+                            .size(28.dp)
+                            .clip(CircleShape)
                             .clickable { onSearchChange("") },
-                    )
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "清除",
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
                 } else {
                     Surface(
                         shape = RoundedCornerShape(5.dp),
@@ -668,10 +691,11 @@ private fun SettingsRailItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 42.dp)
             .clip(RoundedCornerShape(9.dp))
             .background(if (selected) palette.settingsNavActiveBg else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.5.dp),
+            .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -683,7 +707,7 @@ private fun SettingsRailItem(
                 imageVector = section.icon,
                 contentDescription = null,
                 tint = if (selected) palette.settingsNavActiveIcon else palette.textSecondary,
-                modifier = Modifier.size(15.5.dp),
+                modifier = Modifier.size(17.dp),
             )
             Text(
                 text = section.label,
@@ -735,7 +759,10 @@ private fun SettingsRightPane(
     Column(
         modifier = modifier
             .background(palette.settingsPane)
-            .padding(horizontal = 28.dp, vertical = 22.dp),
+            .padding(
+                horizontal = if (showBackButton) 16.dp else 28.dp,
+                vertical = if (showBackButton) 14.dp else 22.dp,
+            ),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -744,55 +771,62 @@ private fun SettingsRightPane(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
             ) {
                 if (showBackButton) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "返回",
                             tint = palette.textPrimary,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
                 Text(
                     text = section.label,
                     color = palette.textPrimary,
-                    fontSize = 18.sp,
+                    fontSize = if (showBackButton) 17.sp else 18.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = (-0.2).sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Surface(
                     onClick = onOpenConfig,
                     shape = RoundedCornerShape(9.dp),
                     color = palette.settingsCard,
                     border = BorderStroke(1.dp, palette.settingsCardBorder),
-                    modifier = Modifier.moPressScale(),
+                    modifier = Modifier.heightIn(min = 36.dp).moPressScale(),
                 ) {
-                    Text(
-                        text = "打开配置文件",
-                        color = palette.textPrimary,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = if (showBackButton) 10.dp else 13.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = if (showBackButton) "配置" else "打开配置文件",
+                            color = palette.textPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
                 Surface(
                     onClick = onOpenGuide,
                     shape = RoundedCornerShape(9.dp),
                     color = palette.settingsCard,
                     border = BorderStroke(1.dp, palette.settingsCardBorder),
-                    modifier = Modifier.moPressScale(),
+                    modifier = Modifier.heightIn(min = 36.dp).moPressScale(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -975,14 +1009,14 @@ private fun CloseCircleButton(onClick: () -> Unit) {
         shape = CircleShape,
         color = palette.settingsCard,
         border = BorderStroke(1.dp, palette.settingsCardBorder),
-        modifier = Modifier.size(32.dp).moPressScale(),
+        modifier = Modifier.size(38.dp).moPressScale(),
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = "关闭",
                 tint = palette.textSecondary,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(18.dp),
             )
         }
     }
@@ -1143,17 +1177,23 @@ private fun OverviewDashboardSection(
 
                     OverviewBentoCard(
                         icon = Icons.Rounded.Security,
-                        title = "权限与连接",
+                        title = "权限与配置",
                         staggerIndex = 1,
                         onClick = { onNavigate(SettingsSection.KERNEL_PRIVILEGE) },
                         modifier = Modifier.weight(1f),
                     ) {
                         BentoMetricRow(
                             value = if (stats.isConnected) "1" else "0",
-                            unit = "已连通",
+                            unit = if (stats.isConnected) "已配置" else "待配置",
                         )
                         Spacer(modifier = Modifier.height(10.dp))
-                        BentoPillChip(stats.privilegeStatus.activeChannelLabel)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            BentoPillChip(stats.privilegeStatus.activeChannelLabel)
+                            BentoPillChip(if (stats.isConnected) "需测速验在线" else "未配置")
+                        }
                     }
 
                     OverviewBentoCard(
@@ -1500,7 +1540,7 @@ private fun ProviderConfigSection(
     var customHeaders by remember(settings.provider.customHeaders) { mutableStateOf(settings.provider.customHeaders) }
     var apiKey by remember(settings.provider.apiKey) { mutableStateOf(settings.provider.apiKey) }
     var model by remember(settings.provider.model) { mutableStateOf(settings.provider.model) }
-    var models by remember(settings.provider.models) { mutableStateOf(settings.provider.models) }
+    var models by remember(settings.provider.models) { mutableStateOf(ModelCatalogHelper.cleanModelList(settings.provider.models)) }
     var temperature by remember(settings.provider.temperature) { mutableFloatStateOf(settings.provider.temperature) }
     var channelNameDraft by remember { mutableStateOf("") }
     var revealKey by remember { mutableStateOf(false) }
@@ -1508,6 +1548,30 @@ private fun ProviderConfigSection(
     var isProbing by remember { mutableStateOf(false) }
     var savePulse by remember { mutableIntStateOf(0) }
     var fetchedPickerList by remember { mutableStateOf<List<String>?>(null) }
+    val requestGeneration = remember { SettingsRequestGeneration() }
+    var requestJob by remember { mutableStateOf<Job?>(null) }
+
+    fun cancelCurrentProviderRequest(clearFeedback: Boolean = true) {
+        requestGeneration.invalidate()
+        requestJob?.cancel()
+        requestJob = null
+        isProbing = false
+        fetchedPickerList = null
+        if (clearFeedback) probeStatus = null
+    }
+
+    val editorVisible = LocalSettingsVisible.current
+    DisposableEffect(requestGeneration, editorVisible) {
+        if (!editorVisible) cancelCurrentProviderRequest()
+        onDispose {
+            requestGeneration.invalidate()
+            requestJob?.cancel()
+        }
+    }
+
+    LaunchedEffect(settings.provider, settings.activeChannelId) {
+        cancelCurrentProviderRequest()
+    }
 
     fun currentDraftConfig(): ProviderConfig = settings.provider.copy(
         presetId = presetId,
@@ -1546,13 +1610,18 @@ private fun ProviderConfigSection(
         )
     }
 
-    // Saved relay/provider channel switcher
+    // Saved relay/provider channel switcher (unique active highlight)
+    val activeSavedChannelId = remember(settings) {
+        SettingsProviderHelpers.resolveActiveSavedChannelId(settings)
+    }
     if (settings.savedChannels.isNotEmpty()) {
         SettingsSectionCard(title = "已保存的服务商（点击切换）") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (ch in settings.savedChannels) {
+                    val isSelectedChannel = ch.id == activeSavedChannelId
                     Surface(
                         onClick = {
+                            cancelCurrentProviderRequest()
                             presetId = ch.config.presetId
                             displayName = ch.name
                             protocol = ch.config.protocol
@@ -1561,22 +1630,43 @@ private fun ProviderConfigSection(
                             customHeaders = ch.config.customHeaders
                             apiKey = ch.config.apiKey
                             model = ch.config.model
-                            models = ch.config.models
+                            models = ModelCatalogHelper.modelsForConfig(ch.config)
+                            temperature = ch.config.temperature
+                            revealKey = false
                             onUpdateSettings { it.copy(activeChannelId = ch.id, provider = ch.config.copy(displayName = ch.name)) }
                             onToast("已切换服务商：${ch.name}")
                         },
                         shape = RoundedCornerShape(10.dp),
-                        color = palette.canvas,
-                        border = BorderStroke(1.dp, palette.settingsCardBorder),
+                        color = if (isSelectedChannel) palette.accentSoft else palette.canvas,
+                        border = BorderStroke(
+                            width = if (isSelectedChannel) 1.2.dp else 1.dp,
+                            color = if (isSelectedChannel) palette.accent.copy(alpha = 0.7f) else palette.settingsCardBorder,
+                        ),
                         modifier = Modifier.fillMaxWidth().moPressScale(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(12.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(ch.name, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = ch.name,
+                                        color = palette.textPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (isSelectedChannel) {
+                                        BentoPillChip("当前")
+                                    }
+                                }
                                 Text(
                                     "${ch.config.protocol.displayName} · ${ModelCatalogHelper.modelsForConfig(ch.config).size} 个模型",
                                     color = palette.textMuted,
@@ -1587,6 +1677,7 @@ private fun ProviderConfigSection(
                             }
                             IconButton(
                                 onClick = {
+                                    cancelCurrentProviderRequest()
                                     onUpdateSettings { prev ->
                                         prev.copy(
                                             activeChannelId = if (prev.activeChannelId == ch.id) "" else prev.activeChannelId,
@@ -1595,9 +1686,9 @@ private fun ProviderConfigSection(
                                     }
                                     onToast("已删除服务商 ${ch.name}")
                                 },
-                                modifier = Modifier.size(28.dp),
+                                modifier = Modifier.size(36.dp),
                             ) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = palette.textMuted, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -1615,19 +1706,28 @@ private fun ProviderConfigSection(
     ) {
         ProtocolDropdownBox(
             selected = protocol,
-            onSelect = { protocol = it },
+            onSelect = {
+                cancelCurrentProviderRequest()
+                protocol = it
+            },
         )
         Spacer(modifier = Modifier.height(10.dp))
         SilkOutlinedInput(
             value = baseUrl,
-            onValueChange = { baseUrl = it },
+            onValueChange = {
+                cancelCurrentProviderRequest()
+                baseUrl = it
+            },
             label = "接口地址",
             placeholder = "",
         )
         Spacer(modifier = Modifier.height(10.dp))
         SilkOutlinedInput(
             value = apiKey,
-            onValueChange = { apiKey = it },
+            onValueChange = {
+                cancelCurrentProviderRequest()
+                apiKey = it
+            },
             label = "API Key",
             placeholder = "",
             isPassword = !revealKey,
@@ -1645,29 +1745,38 @@ private fun ProviderConfigSection(
         Spacer(modifier = Modifier.height(10.dp))
         SilkOutlinedInput(
             value = model,
-            onValueChange = { model = it },
+            onValueChange = {
+                cancelCurrentProviderRequest()
+                model = it
+            },
             label = "当前模型",
             placeholder = "",
         )
         if (models.isNotEmpty()) {
             Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                for (m in models) {
+                items(models, key = { it }) { m ->
                     val chosen = m == model
                     Surface(
-                        onClick = { model = m },
+                        onClick = {
+                            cancelCurrentProviderRequest()
+                            model = m
+                        },
                         shape = RoundedCornerShape(8.dp),
                         color = if (chosen) palette.settingsNavActiveBg else palette.settingsChipBg,
+                        modifier = Modifier.heightIn(min = 34.dp),
                     ) {
-                        Text(
-                            text = m,
-                            color = if (chosen) palette.settingsNavActiveIcon else palette.textSecondary,
-                            fontSize = 11.5.sp,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)) {
+                            Text(
+                                text = m,
+                                color = if (chosen) palette.settingsNavActiveIcon else palette.textSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (chosen) FontWeight.Medium else FontWeight.Normal,
+                            )
+                        }
                     }
                 }
             }
@@ -1678,12 +1787,29 @@ private fun ProviderConfigSection(
             OutlinedButton(
                 onClick = {
                     if (!isProbing) {
+                        val requestConfig = currentDraftConfig()
+                        val requestId = requestGeneration.begin()
                         isProbing = true
-                        scope.launch {
-                            val res = onTestConnection(currentDraftConfig())
-                            probeStatus = res.message
-                            isProbing = false
-                            onToast(res.message)
+                        requestJob = scope.launch {
+                            try {
+                                val result = onTestConnection(requestConfig)
+                                if (!requestGeneration.isCurrent(requestId)) return@launch
+                                probeStatus = result.message
+                                onToast(result.message)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                if (requestGeneration.isCurrent(requestId)) {
+                                    val message = error.message ?: "测速失败"
+                                    probeStatus = message
+                                    onToast(message)
+                                }
+                            } finally {
+                                if (requestGeneration.isCurrent(requestId)) {
+                                    isProbing = false
+                                    requestJob = null
+                                }
+                            }
                         }
                     }
                 },
@@ -1698,15 +1824,34 @@ private fun ProviderConfigSection(
             OutlinedButton(
                 onClick = {
                     if (!isProbing) {
+                        val requestConfig = currentDraftConfig()
+                        val requestId = requestGeneration.begin()
                         isProbing = true
-                        scope.launch {
-                            val r = onFetchModels(currentDraftConfig())
-                            isProbing = false
-                            r.onSuccess { list ->
-                                fetchedPickerList = list
-                            }.onFailure { err ->
-                                probeStatus = err.message ?: "拉取失败"
-                                onToast(err.message ?: "拉取模型失败")
+                        requestJob = scope.launch {
+                            try {
+                                val result = onFetchModels(requestConfig)
+                                if (!requestGeneration.isCurrent(requestId)) return@launch
+                                result.onSuccess { list ->
+                                    fetchedPickerList = list
+                                }.onFailure { error ->
+                                    if (error is CancellationException) throw error
+                                    val message = error.message ?: "拉取模型失败"
+                                    probeStatus = message
+                                    onToast(message)
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                if (requestGeneration.isCurrent(requestId)) {
+                                    val message = error.message ?: "拉取模型失败"
+                                    probeStatus = message
+                                    onToast(message)
+                                }
+                            } finally {
+                                if (requestGeneration.isCurrent(requestId)) {
+                                    isProbing = false
+                                    requestJob = null
+                                }
                             }
                         }
                     }
@@ -1717,7 +1862,7 @@ private fun ProviderConfigSection(
             ) {
                 Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("获取模型列表", color = palette.textPrimary, fontSize = 12.sp)
+                Text(if (isProbing) "获取中…" else "获取模型列表", color = palette.textPrimary, fontSize = 12.sp)
             }
         }
 
@@ -1729,14 +1874,20 @@ private fun ProviderConfigSection(
         Spacer(modifier = Modifier.height(12.dp))
         SilkOutlinedInput(
             value = customPath,
-            onValueChange = { customPath = it },
+            onValueChange = {
+                cancelCurrentProviderRequest()
+                customPath = it
+            },
             label = "自定义接口路径（留空则自动匹配协议）",
             placeholder = "",
         )
         Spacer(modifier = Modifier.height(10.dp))
         SilkOutlinedInput(
             value = customHeaders,
-            onValueChange = { customHeaders = it },
+            onValueChange = {
+                cancelCurrentProviderRequest()
+                customHeaders = it
+            },
             label = "自定义请求头（每行一条，格式 键: 值）",
             placeholder = "",
             singleLine = false,
@@ -1755,7 +1906,10 @@ private fun ProviderConfigSection(
         }
         Slider(
             value = temperature,
-            onValueChange = { temperature = it },
+            onValueChange = {
+                cancelCurrentProviderRequest()
+                temperature = it
+            },
             valueRange = 0f..1.5f,
             colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent),
         )
@@ -1772,6 +1926,7 @@ private fun ProviderConfigSection(
             }
             OutlinedButton(
                 onClick = {
+                    cancelCurrentProviderRequest()
                     val cfg = currentDraftConfig()
                     val label = channelNameDraft.trim()
                         .ifBlank { ModelCatalogHelper.hostLabel(cfg.baseUrl).ifBlank { "自定义服务商" } }
@@ -1804,6 +1959,7 @@ private fun ProviderConfigSection(
         Spacer(modifier = Modifier.height(10.dp))
         Button(
             onClick = {
+                cancelCurrentProviderRequest()
                 savePulse++
                 val cfg = currentDraftConfig()
                 onUpdateSettings { prev ->
@@ -2682,26 +2838,22 @@ private fun ModelsHubSection(
     var editingProviderId by remember { mutableStateOf<String?>(null) }
     var showAddProviderDialog by remember { mutableStateOf(false) }
     var scanningLocal by remember { mutableStateOf(false) }
+    var providerSearchQuery by remember { mutableStateOf("") }
+    val probeRecords = remember { mutableStateMapOf<String, ProviderProbeSnapshot>() }
 
-    val providerRows = remember(settings) {
+    val activeSavedChannelId = remember(settings) {
+        SettingsProviderHelpers.resolveActiveSavedChannelId(settings)
+    }
+
+    val providerRows = remember(settings, activeSavedChannelId) {
         val rows = mutableListOf<ProviderRowItem>()
-        var matchedActive = false
 
         for (ch in settings.savedChannels) {
-            val isActive = (settings.activeChannelId.isNotBlank() && ch.id == settings.activeChannelId) ||
-                (settings.activeChannelId.isBlank() &&
-                    settings.provider.baseUrl.isNotBlank() &&
-                    ch.config.baseUrl.equals(settings.provider.baseUrl, ignoreCase = true) &&
-                    ch.config.protocol == settings.provider.protocol)
-            if (isActive) matchedActive = true
-
-            val effectiveCfg = if (isActive) {
-                ch.config.copy(
-                    models = ModelCatalogHelper.cleanModelList(ch.config.models + settings.provider.models),
-                    model = settings.provider.model.ifBlank { ch.config.model },
-                )
-            } else ch.config
-
+            val effectiveCfg = SettingsProviderHelpers.effectiveConfigForChannel(
+                settings = settings,
+                channel = ch,
+                activeSavedChannelId = activeSavedChannelId,
+            )
             val modelCount = ModelCatalogHelper.modelsForConfig(effectiveCfg).size
             rows += ProviderRowItem(
                 id = ch.id,
@@ -2716,14 +2868,14 @@ private fun ModelsHubSection(
             )
         }
 
-        if (!matchedActive && (settings.provider.baseUrl.isNotBlank() || settings.provider.apiKey.isNotBlank() || settings.provider.models.isNotEmpty())) {
+        if (activeSavedChannelId == null && (settings.provider.baseUrl.isNotBlank() || settings.provider.apiKey.isNotBlank() || settings.provider.models.isNotEmpty())) {
             val label = settings.provider.displayName
                 .ifBlank { ModelCatalogHelper.hostLabel(settings.provider.baseUrl) }
                 .ifBlank { "当前服务商" }
             rows.add(
                 0,
                 ProviderRowItem(
-                    id = "__active__",
+                    id = SettingsProviderHelpers.UNSAVED_ACTIVE_ROW_ID,
                     title = label,
                     slug = ModelCatalogHelper.hostLabel(settings.provider.baseUrl),
                     badgeText = label.trim().take(1).uppercase(Locale.ROOT).ifBlank { "S" },
@@ -2736,6 +2888,22 @@ private fun ModelsHubSection(
             )
         }
         rows
+    }
+
+    val currentProviderRowId = remember(settings, providerRows) {
+        SettingsProviderHelpers.resolveCurrentRowId(
+            settings = settings,
+            hasUnsavedActiveRow = providerRows.any { !it.isSavedChannel },
+        )
+    }
+
+    val filteredProviderRows = remember(providerRows, providerSearchQuery) {
+        val q = providerSearchQuery.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) providerRows else providerRows.filter {
+            it.title.lowercase(Locale.ROOT).contains(q) ||
+                it.slug.lowercase(Locale.ROOT).contains(q) ||
+                it.config.protocol.displayName.lowercase(Locale.ROOT).contains(q)
+        }
     }
 
     val editingProvider = remember(providerRows, editingProviderId) {
@@ -2810,6 +2978,10 @@ private fun ModelsHubSection(
             if (editingProvider != null) {
                 ProviderDetailEditorCard(
                     item = editingProvider,
+                    probeSnapshot = probeRecords[editingProvider.id],
+                    onProbeResult = { tested, record ->
+                        probeRecords[editingProvider.id] = ProviderProbeSnapshot(tested, record)
+                    },
                     onBack = { editingProviderId = null },
                     onSave = { nextCfg, nextName ->
                         val cleanedModels = ModelCatalogHelper.cleanModelList(
@@ -2854,6 +3026,7 @@ private fun ModelsHubSection(
                         onToast("已保存服务商「$nextName」")
                     },
                     onDelete = {
+                        probeRecords.remove(editingProvider.id)
                         onUpdateSettings { prev ->
                             if (editingProvider.isSavedChannel) {
                                 val remaining = prev.savedChannels.filterNot { it.id == editingProvider.id }
@@ -2896,17 +3069,40 @@ private fun ModelsHubSection(
                         shape = RoundedCornerShape(8.dp),
                         color = palette.settingsCard,
                         border = BorderStroke(1.dp, palette.settingsCardBorder),
-                        modifier = Modifier.moPressScale(),
+                        modifier = Modifier.heightIn(min = 36.dp).moPressScale(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(15.dp))
                             Text("添加服务商", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         }
                     }
+                }
+
+                if (providerRows.size >= 5) {
+                    PlainFormInputBox(
+                        value = providerSearchQuery,
+                        onValueChange = { providerSearchQuery = it },
+                        leading = {
+                            Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(15.dp))
+                        },
+                        trailing = {
+                            if (providerSearchQuery.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .clickable { providerSearchQuery = "" },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "清除搜索", tint = palette.textMuted, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                        },
+                    )
                 }
 
                 if (providerRows.isEmpty()) {
@@ -2931,6 +3127,7 @@ private fun ModelsHubSection(
                                 text = "直接粘贴你的接口地址与 API Key，再获取或添加所需模型即可开始对话",
                                 color = palette.textMuted,
                                 fontSize = 12.sp,
+                                lineHeight = 19.sp,
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Button(
@@ -2945,6 +3142,20 @@ private fun ModelsHubSection(
                             }
                         }
                     }
+                } else if (filteredProviderRows.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.settingsCard,
+                        border = BorderStroke(1.dp, palette.settingsCardBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(20.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("未找到匹配的服务商", color = palette.textMuted, fontSize = 13.sp)
+                        }
+                    }
                 } else {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -2953,17 +3164,23 @@ private fun ModelsHubSection(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            providerRows.forEachIndexed { idx, row ->
-                                val isCurrent = (settings.activeChannelId.isNotBlank() && row.id == settings.activeChannelId) ||
-                                    (!row.isSavedChannel && settings.activeChannelId.isBlank()) ||
-                                    (settings.provider.baseUrl.isNotBlank() &&
-                                        settings.provider.baseUrl.equals(row.config.baseUrl, ignoreCase = true) &&
-                                        settings.provider.protocol == row.config.protocol)
+                            filteredProviderRows.forEachIndexed { idx, row ->
+                                val isCurrent = row.id == currentProviderRowId
+                                val statusLabels = SettingsProviderHelpers.buildStatusLabels(
+                                    isConfigured = row.isConfigured,
+                                    probe = probeRecords[row.id]?.resultFor(row.config),
+                                )
+                                val statusColor = when (statusLabels.isOnline) {
+                                    true -> palette.success
+                                    false -> palette.danger
+                                    null -> if (statusLabels.isConfigured) palette.accent else palette.danger
+                                }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .background(if (isCurrent) palette.accentSoft.copy(alpha = 0.55f) else Color.Transparent)
                                         .clickable { editingProviderId = row.id }
-                                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                                        .padding(horizontal = 14.dp, vertical = 13.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
@@ -2974,8 +3191,8 @@ private fun ModelsHubSection(
                                     ) {
                                         Surface(
                                             shape = RoundedCornerShape(9.dp),
-                                            color = palette.settingsChipBg,
-                                            modifier = Modifier.size(34.dp),
+                                            color = if (isCurrent) palette.settingsNavActiveBg else palette.settingsChipBg,
+                                            modifier = Modifier.size(36.dp),
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Text(
@@ -2998,6 +3215,7 @@ private fun ModelsHubSection(
                                                     fontWeight = FontWeight.Medium,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
                                                 )
                                                 if (isCurrent) {
                                                     BentoPillChip("当前")
@@ -3021,20 +3239,32 @@ private fun ModelsHubSection(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(6.dp)
-                                                    .clip(CircleShape)
-                                                    .background(if (row.isConfigured) palette.success else palette.danger),
-                                            )
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(statusColor),
+                                                )
+                                                Text(
+                                                    text = statusLabels.configLabel,
+                                                    color = if (statusLabels.isConfigured) palette.textPrimary else palette.danger,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                )
+                                            }
                                             Text(
-                                                text = if (row.isConfigured) "已配置" else "未配置",
-                                                color = if (row.isConfigured) palette.success else palette.danger,
-                                                fontSize = 11.5.sp,
+                                                text = statusLabels.onlineLabel,
+                                                color = when (statusLabels.isOnline) {
+                                                    true -> palette.success
+                                                    false -> palette.danger
+                                                    null -> palette.textMuted
+                                                },
+                                                fontSize = 10.5.sp,
                                             )
                                         }
                                         Icon(
@@ -3045,7 +3275,7 @@ private fun ModelsHubSection(
                                         )
                                     }
                                 }
-                                if (idx < providerRows.lastIndex) {
+                                if (idx < filteredProviderRows.lastIndex) {
                                     HorizontalDivider(
                                         color = palette.divider,
                                         thickness = 0.5.dp,
@@ -3200,6 +3430,8 @@ private fun ModelsHubSection(
 @Composable
 private fun ProviderDetailEditorCard(
     item: ProviderRowItem,
+    probeSnapshot: ProviderProbeSnapshot?,
+    onProbeResult: (ProviderConfig, ProviderProbeRecord) -> Unit,
     onBack: () -> Unit,
     onSave: (ProviderConfig, String) -> Unit,
     onDelete: () -> Unit,
@@ -3215,15 +3447,41 @@ private fun ProviderDetailEditorCard(
     var apiKey by remember(item.id) { mutableStateOf(item.config.apiKey) }
     var activeModel by remember(item.id) { mutableStateOf(item.config.model) }
     var models by remember(item.id) { mutableStateOf(ModelCatalogHelper.modelsForConfig(item.config)) }
+    var modelFilterQuery by remember(item.id) { mutableStateOf("") }
     var customPath by remember(item.id) { mutableStateOf(item.config.customPath) }
     var customHeaders by remember(item.id) { mutableStateOf(item.config.customHeaders) }
     var temperature by remember(item.id) { mutableFloatStateOf(item.config.temperature) }
-    var revealKey by remember { mutableStateOf(false) }
-    var showAdvanced by remember { mutableStateOf(false) }
-    var statusText by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var fetchedCandidates by remember { mutableStateOf<List<String>?>(null) }
-    var showManualAddModel by remember { mutableStateOf(false) }
+    var revealKey by remember(item.id) { mutableStateOf(false) }
+    var showAdvanced by remember(item.id) { mutableStateOf(false) }
+    var statusText by remember(item.id) { mutableStateOf<String?>(null) }
+    var busy by remember(item.id) { mutableStateOf(false) }
+    var fetchedCandidates by remember(item.id) { mutableStateOf<List<String>?>(null) }
+    var showManualAddModel by remember(item.id) { mutableStateOf(false) }
+    val requestGeneration = remember(item.id) { SettingsRequestGeneration() }
+    var requestJob by remember(item.id) { mutableStateOf<Job?>(null) }
+
+    fun cancelCurrentProviderRequest() {
+        requestGeneration.invalidate()
+        requestJob?.cancel()
+        requestJob = null
+        busy = false
+        fetchedCandidates = null
+        statusText = null
+    }
+
+    val editorVisible = LocalSettingsVisible.current
+    DisposableEffect(requestGeneration, editorVisible) {
+        if (!editorVisible) cancelCurrentProviderRequest()
+        onDispose {
+            requestGeneration.invalidate()
+            requestJob?.cancel()
+        }
+    }
+
+    val filteredModels = remember(models, modelFilterQuery) {
+        val q = modelFilterQuery.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) models else models.filter { it.lowercase(Locale.ROOT).contains(q) }
+    }
 
     fun buildCfg(
         overrideModel: String = activeModel,
@@ -3271,10 +3529,18 @@ private fun ProviderDetailEditorCard(
         )
     }
 
-    val configuredNow = ModelCatalogHelper.isConfigured(buildCfg())
+    val currentConfig = item.config.copy(
+        baseUrl = baseUrl.trim(), protocol = protocol, customPath = customPath.trim(),
+        customHeaders = customHeaders, apiKey = apiKey.trim(), model = activeModel.trim(),
+    )
+    val configuredNow = ModelCatalogHelper.isConfigured(currentConfig)
+    val statusLabels = SettingsProviderHelpers.buildStatusLabels(
+        isConfigured = configuredNow,
+        probe = probeSnapshot?.resultFor(currentConfig),
+    )
 
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        // Header row matching DS Bot style: back + badge + name + "N 个模型 · ● 已配置"
+        // Header row: back + badge + name + distinct "已配置/未配置" & "在线/未测速/不可达" badges
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -3285,12 +3551,18 @@ private fun ProviderDetailEditorCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.size(30.dp)) {
+                IconButton(
+                    onClick = {
+                        cancelCurrentProviderRequest()
+                        onBack()
+                    },
+                    modifier = Modifier.size(38.dp),
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "返回列表",
                         tint = palette.textSecondary,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
                 Surface(
@@ -3316,37 +3588,69 @@ private fun ProviderDetailEditorCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         val host = ModelCatalogHelper.hostLabel(baseUrl)
                         if (host.isNotBlank()) {
-                            Text(host, color = palette.textMuted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                text = host,
+                                color = palette.textMuted,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
                         }
-                        Text("${models.size} 个模型", color = palette.textMuted, fontSize = 11.5.sp)
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (configuredNow) palette.success else palette.danger),
-                        )
+                        Text("${models.size} 模型", color = palette.textMuted, fontSize = 11.5.sp)
                         Text(
-                            text = if (configuredNow) "已配置" else "未配置",
-                            color = if (configuredNow) palette.success else palette.danger,
+                            text = statusLabels.configLabel,
+                            color = if (statusLabels.isConfigured) palette.accent else palette.danger,
                             fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
                         )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when (statusLabels.isOnline) {
+                                            true -> palette.success
+                                            false -> palette.danger
+                                            null -> palette.textMuted
+                                        }
+                                    ),
+                            )
+                            Text(
+                                text = statusLabels.onlineLabel,
+                                color = when (statusLabels.isOnline) {
+                                    true -> palette.success
+                                    false -> palette.danger
+                                    null -> palette.textMuted
+                                },
+                                fontSize = 11.5.sp,
+                            )
+                        }
                     }
                 }
             }
 
+            Spacer(modifier = Modifier.width(8.dp))
             Button(
-                onClick = { onSave(buildCfg(), title.trim().ifBlank { ModelCatalogHelper.hostLabel(baseUrl).ifBlank { "自定义服务商" } }) },
+                onClick = {
+                    cancelCurrentProviderRequest()
+                    onSave(buildCfg(), title.trim().ifBlank { ModelCatalogHelper.hostLabel(baseUrl).ifBlank { "自定义服务商" } })
+                },
                 shape = RoundedCornerShape(8.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 7.dp),
-                modifier = Modifier.height(34.dp).moPressScale(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 15.dp, vertical = 8.dp),
+                modifier = Modifier.heightIn(min = 38.dp).moPressScale(),
             ) {
                 Text("保存", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
             }
@@ -3365,7 +3669,10 @@ private fun ProviderDetailEditorCard(
                     ProviderFormRow(label = "名字") {
                         PlainFormInputBox(
                             value = title,
-                            onValueChange = { title = it },
+                            onValueChange = {
+                                cancelCurrentProviderRequest()
+                                title = it
+                            },
                         )
                     }
                     HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
@@ -3373,7 +3680,10 @@ private fun ProviderDetailEditorCard(
                     ProviderFormRow(label = "API key") {
                         PlainFormInputBox(
                             value = apiKey,
-                            onValueChange = { apiKey = it },
+                            onValueChange = {
+                                cancelCurrentProviderRequest()
+                                apiKey = it
+                            },
                             isPassword = !revealKey,
                             leading = {
                                 Icon(
@@ -3395,19 +3705,28 @@ private fun ProviderDetailEditorCard(
                                             color = palette.textMuted,
                                             fontSize = 11.sp,
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .clickable { apiKey = "" }
-                                                .padding(horizontal = 3.dp, vertical = 1.dp),
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable {
+                                                    cancelCurrentProviderRequest()
+                                                    apiKey = ""
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 5.dp),
                                         )
                                     }
-                                    Icon(
-                                        imageVector = if (revealKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                        contentDescription = "显示密钥",
-                                        tint = palette.textMuted,
+                                    Box(
                                         modifier = Modifier
-                                            .size(15.dp)
+                                            .size(30.dp)
+                                            .clip(CircleShape)
                                             .clickable { revealKey = !revealKey },
-                                    )
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (revealKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = "显示密钥",
+                                            tint = palette.textMuted,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
                                 }
                             },
                         )
@@ -3418,7 +3737,10 @@ private fun ProviderDetailEditorCard(
                     ProviderFormRow(label = "接口地址") {
                         PlainFormInputBox(
                             value = baseUrl,
-                            onValueChange = { baseUrl = it },
+                            onValueChange = {
+                                cancelCurrentProviderRequest()
+                                baseUrl = it
+                            },
                         )
                     }
                     HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
@@ -3426,7 +3748,10 @@ private fun ProviderDetailEditorCard(
                     ProviderFormRow(label = "协议") {
                         ProtocolDropdownBox(
                             selected = protocol,
-                            onSelect = { protocol = it },
+                            onSelect = {
+                                cancelCurrentProviderRequest()
+                                protocol = it
+                            },
                         )
                     }
                 }
@@ -3459,20 +3784,42 @@ private fun ProviderDetailEditorCard(
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Surface(
                         onClick = {
                             if (!busy) {
+                                val requestConfig = buildCfg()
+                                val requestId = requestGeneration.begin()
                                 busy = true
-                                scope.launch {
-                                    val r = onFetchModels(buildCfg())
-                                    busy = false
-                                    r.onSuccess { list ->
-                                        fetchedCandidates = list
-                                    }.onFailure { err ->
-                                        statusText = err.message ?: "获取模型列表失败"
-                                        onToast(err.message ?: "获取模型列表失败")
+                                requestJob = scope.launch {
+                                    try {
+                                        val result = onTestConnection(requestConfig)
+                                        if (!requestGeneration.isCurrent(requestId)) return@launch
+                                        statusText = result.message
+                                        onProbeResult(
+                                            requestConfig,
+                                            ProviderProbeRecord(
+                                                reachable = result.ok,
+                                                latencyMs = result.latencyMs,
+                                                message = result.message,
+                                            )
+                                        )
+                                        onToast(result.message)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (error: Exception) {
+                                        if (requestGeneration.isCurrent(requestId)) {
+                                            val message = error.message ?: "测速失败"
+                                            statusText = message
+                                            onProbeResult(requestConfig, ProviderProbeRecord(reachable = false, message = message))
+                                            onToast(message)
+                                        }
+                                    } finally {
+                                        if (requestGeneration.isCurrent(requestId)) {
+                                            busy = false
+                                            requestJob = null
+                                        }
                                     }
                                 }
                             }
@@ -3480,26 +3827,88 @@ private fun ProviderDetailEditorCard(
                         shape = RoundedCornerShape(8.dp),
                         color = palette.settingsCard,
                         border = BorderStroke(1.dp, palette.settingsCardBorder),
-                        modifier = Modifier.moPressScale(),
+                        modifier = Modifier.heightIn(min = 36.dp).moPressScale(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(13.5.dp))
-                            Text(if (busy) "获取中…" else "获取模型列表", color = palette.textPrimary, fontSize = 12.sp)
+                            Icon(Icons.Rounded.NetworkCheck, contentDescription = null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                            Text(if (busy) "测速中" else "测速", color = palette.textPrimary, fontSize = 12.sp)
                         }
                     }
                     Surface(
-                        onClick = { showManualAddModel = true },
+                        onClick = {
+                            if (!busy) {
+                                val requestConfig = buildCfg()
+                                val requestId = requestGeneration.begin()
+                                busy = true
+                                requestJob = scope.launch {
+                                    try {
+                                        val result = onFetchModels(requestConfig)
+                                        if (!requestGeneration.isCurrent(requestId)) return@launch
+                                        result.onSuccess { list ->
+                                            onProbeResult(
+                                                requestConfig,
+                                                ProviderProbeRecord(
+                                                    reachable = true,
+                                                    latencyMs = 0L,
+                                                    message = "已获取 ${list.size} 个模型",
+                                                )
+                                            )
+                                            fetchedCandidates = list
+                                        }.onFailure { error ->
+                                            if (error is CancellationException) throw error
+                                            val message = error.message ?: "获取模型列表失败"
+                                            onProbeResult(requestConfig, ProviderProbeRecord(reachable = false, message = message))
+                                            statusText = message
+                                            onToast(message)
+                                        }
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (error: Exception) {
+                                        if (requestGeneration.isCurrent(requestId)) {
+                                            val message = error.message ?: "获取模型列表失败"
+                                            onProbeResult(requestConfig, ProviderProbeRecord(reachable = false, message = message))
+                                            statusText = message
+                                            onToast(message)
+                                        }
+                                    } finally {
+                                        if (requestGeneration.isCurrent(requestId)) {
+                                            busy = false
+                                            requestJob = null
+                                        }
+                                    }
+                                }
+                            }
+                        },
                         shape = RoundedCornerShape(8.dp),
                         color = palette.settingsCard,
                         border = BorderStroke(1.dp, palette.settingsCardBorder),
-                        modifier = Modifier.moPressScale(),
+                        modifier = Modifier.heightIn(min = 36.dp).moPressScale(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
+                            Text(if (busy) "获取中…" else "获取模型", color = palette.textPrimary, fontSize = 12.sp)
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            cancelCurrentProviderRequest()
+                            showManualAddModel = true
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = palette.settingsCard,
+                        border = BorderStroke(1.dp, palette.settingsCardBorder),
+                        modifier = Modifier.heightIn(min = 36.dp).moPressScale(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -3511,7 +3920,32 @@ private fun ProviderDetailEditorCard(
             }
 
             if (statusText != null) {
-                Text(statusText.orEmpty(), color = palette.accent, fontSize = 11.5.sp)
+                Text(statusText.orEmpty(), color = palette.accent, fontSize = 12.sp, lineHeight = 18.sp)
+            }
+
+            if (models.size >= 6) {
+                PlainFormInputBox(
+                    value = modelFilterQuery,
+                    onValueChange = { modelFilterQuery = it },
+                    leading = {
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(15.dp))
+                    },
+                    trailing = {
+                        if (modelFilterQuery.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable { modelFilterQuery = "" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "清除筛选", tint = palette.textMuted, modifier = Modifier.size(14.dp))
+                            }
+                        } else {
+                            Text("${filteredModels.size}/${models.size}", color = palette.textMuted, fontSize = 11.sp)
+                        }
+                    },
+                )
             }
 
             Surface(
@@ -3526,25 +3960,38 @@ private fun ProviderDetailEditorCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "暂无模型，点击右上角「获取模型列表」或「+ 添加」",
+                            text = "暂无模型，点击右上角「获取模型」或「+ 添加」",
                             color = palette.textMuted,
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
+                        )
+                    }
+                } else if (filteredModels.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 20.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "未找到匹配「$modelFilterQuery」的模型",
+                            color = palette.textMuted,
+                            fontSize = 12.5.sp,
                         )
                     }
                 } else {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        models.forEachIndexed { idx, modelId ->
-                            val isSelected = modelId == activeModel
-                            val isReasoning = ModelCatalogHelper.isReasoningModel(modelId)
+                    val renderModelRow: @Composable (String, Boolean) -> Unit = { modelId, showDivider ->
+                        val isSelected = modelId == activeModel
+                        val isReasoning = ModelCatalogHelper.isReasoningModel(modelId)
+                        Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
                                     .background(if (isSelected) palette.accentSoft else Color.Transparent)
                                     .clickable {
+                                        cancelCurrentProviderRequest()
                                         activeModel = modelId
                                         onSave(buildCfg(overrideModel = modelId), title.trim().ifBlank { item.title })
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
@@ -3600,6 +4047,7 @@ private fun ProviderDetailEditorCard(
                                     }
                                     IconButton(
                                         onClick = {
+                                            cancelCurrentProviderRequest()
                                             val remaining = models.filterNot { it == modelId }
                                             models = remaining
                                             if (activeModel == modelId) {
@@ -3607,23 +4055,39 @@ private fun ProviderDetailEditorCard(
                                             }
                                             onSave(buildCfg(overrideModel = activeModel, overrideModels = remaining), title.trim().ifBlank { item.title })
                                         },
-                                        modifier = Modifier.size(24.dp),
+                                        modifier = Modifier.size(34.dp),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
                                             contentDescription = "移除模型",
                                             tint = palette.textMuted,
-                                            modifier = Modifier.size(14.dp),
+                                            modifier = Modifier.size(16.dp),
                                         )
                                     }
                                 }
                             }
-                            if (idx < models.lastIndex) {
+                            if (showDivider) {
                                 HorizontalDivider(
                                     color = palette.divider,
                                     thickness = 0.5.dp,
                                     modifier = Modifier.padding(horizontal = 14.dp),
                                 )
+                            }
+                        }
+                    }
+
+                    if (filteredModels.size > 10) {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().height(360.dp),
+                        ) {
+                            items(filteredModels, key = { it }) { modelId ->
+                                renderModelRow(modelId, modelId != filteredModels.lastOrNull())
+                            }
+                        }
+                    } else {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            filteredModels.forEachIndexed { idx, modelId ->
+                                renderModelRow(modelId, idx < filteredModels.lastIndex)
                             }
                         }
                     }
@@ -3661,12 +4125,38 @@ private fun ProviderDetailEditorCard(
                         OutlinedButton(
                             onClick = {
                                 if (!busy) {
+                                    val requestConfig = buildCfg()
+                                    val requestId = requestGeneration.begin()
                                     busy = true
-                                    scope.launch {
-                                        val r = onTestConnection(buildCfg())
-                                        statusText = r.message
-                                        busy = false
-                                        onToast(r.message)
+                                    requestJob = scope.launch {
+                                        try {
+                                            val result = onTestConnection(requestConfig)
+                                            if (!requestGeneration.isCurrent(requestId)) return@launch
+                                            statusText = result.message
+                                            onProbeResult(
+                                                requestConfig,
+                                                ProviderProbeRecord(
+                                                    reachable = result.ok,
+                                                    latencyMs = result.latencyMs,
+                                                    message = result.message,
+                                                )
+                                            )
+                                            onToast(result.message)
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (error: Exception) {
+                                            if (requestGeneration.isCurrent(requestId)) {
+                                                val message = error.message ?: "测速失败"
+                                                statusText = message
+                                                onProbeResult(requestConfig, ProviderProbeRecord(reachable = false, message = message))
+                                                onToast(message)
+                                            }
+                                        } finally {
+                                            if (requestGeneration.isCurrent(requestId)) {
+                                                busy = false
+                                                requestJob = null
+                                            }
+                                        }
                                     }
                                 }
                             },
@@ -3678,15 +4168,36 @@ private fun ProviderDetailEditorCard(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(if (busy) "测速中…" else "测试接口连通性", color = palette.textPrimary, fontSize = 12.sp)
                         }
-                        SilkOutlinedInput(customPath, { customPath = it }, "自定义接口路径（可选）", "")
-                        SilkOutlinedInput(customHeaders, { customHeaders = it }, "自定义请求头（每行 键: 值）", "", singleLine = false, minLines = 2)
+                        SilkOutlinedInput(
+                            value = customPath,
+                            onValueChange = {
+                                cancelCurrentProviderRequest()
+                                customPath = it
+                            },
+                            label = "自定义接口路径（可选）",
+                            placeholder = "",
+                        )
+                        SilkOutlinedInput(
+                            value = customHeaders,
+                            onValueChange = {
+                                cancelCurrentProviderRequest()
+                                customHeaders = it
+                            },
+                            label = "自定义请求头（每行 键: 值）",
+                            placeholder = "",
+                            singleLine = false,
+                            minLines = 2,
+                        )
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("采样温度", color = palette.textSecondary, fontSize = 12.sp)
                             Text(String.format(Locale.US, "%.2f", temperature), color = palette.textPrimary, fontSize = 12.sp)
                         }
                         Slider(
                             value = temperature,
-                            onValueChange = { temperature = it },
+                            onValueChange = {
+                                cancelCurrentProviderRequest()
+                                temperature = it
+                            },
                             valueRange = 0f..1.5f,
                             colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent),
                         )
@@ -3699,7 +4210,10 @@ private fun ProviderDetailEditorCard(
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onDelete)
+                .clickable {
+                    cancelCurrentProviderRequest()
+                    onDelete()
+                }
                 .padding(horizontal = 4.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3770,7 +4284,7 @@ private fun PlainFormInputBox(
         shape = RoundedCornerShape(8.dp),
         color = palette.canvas,
         border = BorderStroke(0.8.dp, palette.settingsCardBorder),
-        modifier = Modifier.fillMaxWidth().height(38.dp),
+        modifier = Modifier.fillMaxWidth().height(42.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxSize().padding(horizontal = 11.dp),
@@ -3787,7 +4301,7 @@ private fun PlainFormInputBox(
                     textStyle = TextStyle(
                         color = palette.textPrimary,
                         fontSize = 13.sp,
-                        lineHeight = 18.sp,
+                        lineHeight = 19.sp,
                     ),
                     cursorBrush = SolidColor(palette.accent),
                     modifier = Modifier.fillMaxWidth(),
@@ -3811,7 +4325,7 @@ private fun ProtocolDropdownBox(
             shape = RoundedCornerShape(8.dp),
             color = palette.canvas,
             border = BorderStroke(0.8.dp, palette.settingsCardBorder),
-            modifier = Modifier.fillMaxWidth().height(38.dp),
+            modifier = Modifier.fillMaxWidth().height(42.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 11.dp),
@@ -3867,20 +4381,15 @@ private fun FetchModelsPickerDialog(
 ) {
     val palette = LocalSilkPalette.current
     var query by remember { mutableStateOf("") }
-    var selectedSet by remember(fetchedModels, existingModels) {
-        mutableStateOf(
-            if (existingModels.isNotEmpty()) {
-                existingModels.toSet()
-            } else if (fetchedModels.size <= 10) {
-                fetchedModels.toSet()
-            } else {
-                emptySet()
-            }
-        )
+    val choices = remember(fetchedModels, existingModels) {
+        ModelCatalogHelper.cleanModelList(existingModels + fetchedModels)
     }
-    val filtered = remember(fetchedModels, query) {
-        val q = query.trim().lowercase(Locale.ROOT)
-        if (q.isEmpty()) fetchedModels else fetchedModels.filter { it.lowercase(Locale.ROOT).contains(q) }
+    var selectedSet by remember(fetchedModels, existingModels) {
+        mutableStateOf(ModelCatalogHelper.cleanModelList(existingModels).toSet())
+    }
+    val filtered = remember(choices, query) {
+        val q = query.trim()
+        if (q.isEmpty()) choices else choices.filter { it.contains(q, ignoreCase = true) }
     }
 
     AlertDialog(
@@ -3895,8 +4404,8 @@ private fun FetchModelsPickerDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("选择要添加的模型", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
-                Text("已选 ${selectedSet.size}/${fetchedModels.size}", color = palette.textMuted, fontSize = 12.sp)
+                Text("选择要添加的模型", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("已选 ${selectedSet.size}/${choices.size}", color = palette.textMuted, fontSize = 12.sp)
             }
         },
         text = {
@@ -3909,12 +4418,20 @@ private fun FetchModelsPickerDialog(
                     },
                     trailing = {
                         if (query.isNotEmpty()) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "清除",
-                                tint = palette.textMuted,
-                                modifier = Modifier.size(14.dp).clickable { query = "" },
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable { query = "" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "清除",
+                                    tint = palette.textMuted,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
                         }
                     },
                 )
@@ -3940,17 +4457,17 @@ private fun FetchModelsPickerDialog(
                     border = BorderStroke(0.8.dp, palette.settingsCardBorder),
                     modifier = Modifier.fillMaxWidth().height(260.dp),
                 ) {
-                    Column(
+                    LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
                             .padding(vertical = 4.dp),
                     ) {
-                        for (m in filtered) {
+                        items(filtered, key = { it }) { m ->
                             val checked = m in selectedSet
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 42.dp)
                                     .clickable {
                                         selectedSet = if (checked) selectedSet - m else selectedSet + m
                                     }
@@ -3967,7 +4484,7 @@ private fun FetchModelsPickerDialog(
                                         checkedColor = palette.accent,
                                         uncheckedColor = palette.textMuted,
                                     ),
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(20.dp),
                                 )
                                 Text(
                                     text = m,
@@ -4072,12 +4589,20 @@ private fun AddProviderDialog(
                         onValueChange = { apiKey = it },
                         isPassword = !revealKey,
                         trailing = {
-                            Icon(
-                                imageVector = if (revealKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = "显示密钥",
-                                tint = palette.textMuted,
-                                modifier = Modifier.size(15.dp).clickable { revealKey = !revealKey },
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .clickable { revealKey = !revealKey },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (revealKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = "显示密钥",
+                                    tint = palette.textMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         },
                     )
                 }

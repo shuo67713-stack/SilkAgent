@@ -29,13 +29,16 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -59,6 +62,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +73,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -166,7 +172,7 @@ class MainActivity : ComponentActivity() {
                         onTogglePin = vm::togglePin,
                         onDeleteSession = vm::deleteSession,
                         onSearchChange = vm::setSearchQuery,
-                        onAddAttachment = vm::addAttachment,
+                        onAddAttachment = { attachment, sessionId -> vm.addAttachment(attachment, sessionId) },
                         onRemoveAttachment = vm::removeAttachment,
                         onResolveApproval = vm::resolveToolApproval,
                         onAddTask = vm::addTask,
@@ -218,7 +224,7 @@ private fun SilkAgentRoot(
     onTogglePin: (ChatSession) -> Unit,
     onDeleteSession: (String) -> Unit,
     onSearchChange: (String) -> Unit,
-    onAddAttachment: (ChatAttachment) -> Unit,
+    onAddAttachment: (ChatAttachment, String?) -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onResolveApproval: (Boolean) -> Unit,
     onAddTask: (String) -> Unit,
@@ -250,6 +256,9 @@ private fun SilkAgentRoot(
     var renameDraft by remember { mutableStateOf("") }
     var toastText by remember { mutableStateOf<String?>(null) }
     var toastSeq by remember { mutableIntStateOf(0) }
+    var hasPickerSessionSnapshot by rememberSaveable { mutableStateOf(false) }
+    var pickerTargetSessionId by rememberSaveable { mutableStateOf<String?>(null) }
+    val latestActiveSessionId by rememberUpdatedState(state.activeSessionId)
     val scope = rememberCoroutineScope()
 
     fun openSettingsAt(section: SettingsSection) {
@@ -265,11 +274,14 @@ private fun SilkAgentRoot(
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
+        val targetSessionId = if (hasPickerSessionSnapshot) pickerTargetSessionId else latestActiveSessionId
+        hasPickerSessionSnapshot = false
+        pickerTargetSessionId = null
         if (uri != null) {
             scope.launch {
                 AttachmentLoader.loadFromUri(context, uri, forceImage = true)
                     .onSuccess {
-                        onAddAttachment(it)
+                        onAddAttachment(it, targetSessionId)
                         showToast("已附加图片：${it.name}")
                     }
                     .onFailure { showToast(it.message ?: "读取图片失败") }
@@ -280,11 +292,14 @@ private fun SilkAgentRoot(
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
+        val targetSessionId = if (hasPickerSessionSnapshot) pickerTargetSessionId else latestActiveSessionId
+        hasPickerSessionSnapshot = false
+        pickerTargetSessionId = null
         if (uri != null) {
             scope.launch {
                 AttachmentLoader.loadFromUri(context, uri, forceImage = false)
                     .onSuccess {
-                        onAddAttachment(it)
+                        onAddAttachment(it, targetSessionId)
                         showToast("已附加文件：${it.name}")
                     }
                     .onFailure { showToast(it.message ?: "读取文件失败") }
@@ -383,9 +398,13 @@ private fun SilkAgentRoot(
     }
 
     val pickImageAction: () -> Unit = {
+        pickerTargetSessionId = state.activeSessionId
+        hasPickerSessionSnapshot = true
         imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
     val pickFileAction: () -> Unit = {
+        pickerTargetSessionId = state.activeSessionId
+        hasPickerSessionSnapshot = true
         filePicker.launch(arrayOf("text/*", "application/json", "application/xml", "*/*"))
     }
     val renameClickAction: () -> Unit = {
@@ -402,6 +421,14 @@ private fun SilkAgentRoot(
                 .then(if (backdropBlur > 0.dp) Modifier.blur(backdropBlur) else Modifier),
         ) {
             val isWide = maxWidth >= 820.dp
+            val desktopSidebarWidth = if (maxWidth >= 1020.dp) 264.dp else 238.dp
+            val mobileDrawerWidth = (maxWidth * 0.82f).coerceIn(264.dp, 312.dp)
+
+            LaunchedEffect(isWide) {
+                if (isWide && mobileDrawerOpen) {
+                    mobileDrawerOpen = false
+                }
+            }
 
             if (isWide) {
                 Row(modifier = Modifier.fillMaxSize()) {
@@ -430,7 +457,7 @@ private fun SilkAgentRoot(
                                 onOpenSettings = { openSettingsAt(SettingsSection.MODELS) },
                                 onOpenMarketplace = { openSettingsAt(SettingsSection.MARKETPLACE) },
                                 onCollapseSidebar = { desktopSidebarOpen = false },
-                                modifier = Modifier.width(252.dp),
+                                modifier = Modifier.width(desktopSidebarWidth),
                             )
                             VerticalDivider(color = palette.divider, thickness = 0.5.dp)
                         }
@@ -579,7 +606,7 @@ private fun SilkAgentRoot(
                             Surface(
                                 color = palette.sidebar,
                                 shadowElevation = 18.dp,
-                                modifier = Modifier.width(292.dp).fillMaxHeight(),
+                                modifier = Modifier.width(mobileDrawerWidth).fillMaxHeight(),
                             ) {
                                 SidebarPanel(
                                     sessions = state.sessions,
@@ -659,7 +686,8 @@ private fun SilkAgentRoot(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 28.dp),
+                .imePadding()
+                .padding(bottom = 24.dp),
         ) {
             Surface(
                 shape = RoundedCornerShape(999.dp),
@@ -736,22 +764,22 @@ private fun ChatWorkspacePane(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 9.dp),
+                .padding(horizontal = if (isWide) 20.dp else 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f),
             ) {
                 if (showMenuButton) {
-                    IconButton(onClick = onToggleMenu, modifier = Modifier.size(30.dp)) {
+                    IconButton(onClick = onToggleMenu, modifier = Modifier.size(40.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.Menu,
                             contentDescription = "打开侧边栏",
                             tint = palette.textPrimary,
-                            modifier = Modifier.size(19.dp),
+                            modifier = Modifier.size(21.dp),
                         )
                     }
                 }
@@ -764,9 +792,9 @@ private fun ChatWorkspacePane(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(enabled = state.activeSessionId != null, onClick = onRenameClick)
-                        .padding(horizontal = 2.dp, vertical = 2.dp),
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
                 )
 
                 if (isWide) {
@@ -775,31 +803,32 @@ private fun ChatWorkspacePane(
                         color = palette.textSecondary,
                         fontSize = 11.5.sp,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable(onClick = onCyclePermission)
-                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
                     )
                     Surface(
                         onClick = onOpenSettings,
                         shape = RoundedCornerShape(999.dp),
                         color = palette.settingsCard,
                         border = BorderStroke(0.5.dp, palette.settingsCardBorder),
-                        modifier = Modifier.moPressScale(),
+                        modifier = Modifier.widthIn(max = 268.dp).moPressScale(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(6.5.dp)
+                                    .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(if (apiConfigured) palette.success else palette.warning),
+                                    .background(if (apiConfigured) palette.accent else palette.warning),
                             )
                             val modelPart = state.settings.provider.model.ifBlank { "未选模型" }
+                            val statusPrefix = if (apiConfigured) providerName else "未配置"
                             Text(
-                                text = "$providerName · $modelPart",
+                                text = "$statusPrefix · $modelPart",
                                 color = palette.textPrimary,
                                 fontSize = 11.5.sp,
                                 maxLines = 1,
@@ -811,20 +840,20 @@ private fun ChatWorkspacePane(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onNewChat, modifier = Modifier.size(30.dp)) {
+                IconButton(onClick = onNewChat, modifier = Modifier.size(40.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
                         contentDescription = "新建会话",
                         tint = palette.textSecondary,
-                        modifier = Modifier.size(19.dp),
+                        modifier = Modifier.size(21.dp),
                     )
                 }
-                IconButton(onClick = onOpenOverview, modifier = Modifier.size(30.dp)) {
+                IconButton(onClick = onOpenOverview, modifier = Modifier.size(40.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
                         contentDescription = "打开设置",
                         tint = palette.textSecondary,
-                        modifier = Modifier.size(17.dp),
+                        modifier = Modifier.size(19.dp),
                     )
                 }
             }
@@ -834,8 +863,8 @@ private fun ChatWorkspacePane(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                .padding(horizontal = if (isWide) 20.dp else 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             for (tab in state.visibleTabs) {
@@ -847,18 +876,21 @@ private fun ChatWorkspacePane(
                 )
                 Column(
                     modifier = Modifier
+                        .heightIn(min = 38.dp)
+                        .clip(RoundedCornerShape(6.dp))
                         .clickable {
                             prevTabOrdinal = state.activeTab.ordinal
                             onSelectTab(tab)
                         }
-                        .padding(top = 3.dp),
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Bottom,
                 ) {
                     Text(
                         text = tab.label,
                         color = if (active) palette.accent else palette.textSecondary,
                         fontSize = 12.5.sp,
-                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Box(
@@ -915,60 +947,87 @@ private fun ChatWorkspacePane(
         ) { tab ->
             when (tab) {
                 WorkspaceViewTab.CHAT -> {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        SilkChatList(
-                            messages = state.messages,
-                            modelName = state.settings.provider.model,
-                            chatLayoutStyle = state.settings.chatLayoutStyle,
-                            showMinimapRail = isWide,
-                            onStarterClick = onSend,
-                            onRegenerateLast = onRegenerateLast,
-                            onToast = onToast,
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                        )
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val compactVertical = maxHeight < 460.dp
+                        val canAcceptMessage = apiConfigured && state.settings.provider.model.isNotBlank()
+                        val focus = LocalFocusManager.current
+                        LaunchedEffect(state.pendingApproval) {
+                            if (state.pendingApproval != null) focus.clearFocus()
+                        }
+                        val controlsHeight = if (compactVertical) maxHeight else maxHeight * 0.8f
 
-                        ToolApprovalDock(
-                            approval = state.pendingApproval,
-                            onApprove = { onResolveApproval(true) },
-                            onDeny = { onResolveApproval(false) },
-                        )
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            SilkChatList(
+                                messages = state.messages,
+                                modelName = state.settings.provider.model,
+                                chatLayoutStyle = state.settings.chatLayoutStyle,
+                                showMinimapRail = isWide,
+                                onStarterClick = onSend,
+                                onRegenerateLast = onRegenerateLast,
+                                onToast = onToast,
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            )
 
-                        if (state.settings.enabledPlugins.contains(PluginIds.KANBAN)) {
-                            FloatingTaskDock(
-                                tasks = state.tasks,
-                                onToggleTask = onToggleTask,
-                                onOpenTasksTab = {
-                                    prevTabOrdinal = state.activeTab.ordinal
-                                    onSelectTab(WorkspaceViewTab.TASKS)
+                            // Keep an independent viewport for approvals and tasks, reserving
+                            // space for the composer even while the IME is animating.
+                            Column(
+                                modifier = Modifier.fillMaxWidth()
+                                    .heightIn(max = (controlsHeight - 112.dp).coerceAtLeast(0.dp))
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                ToolApprovalDock(
+                                    approval = state.pendingApproval,
+                                    onApprove = { onResolveApproval(true) },
+                                    onDeny = { onResolveApproval(false) },
+                                    compactMode = compactVertical,
+                                )
+
+                                if (state.settings.enabledPlugins.contains(PluginIds.KANBAN)) {
+                                    FloatingTaskDock(
+                                        tasks = state.tasks,
+                                        onToggleTask = onToggleTask,
+                                        onOpenTasksTab = {
+                                            prevTabOrdinal = state.activeTab.ordinal
+                                            onSelectTab(WorkspaceViewTab.TASKS)
+                                        },
+                                        compactMode = compactVertical,
+                                    )
+                                }
+                            }
+
+                            SilkComposer(
+                                isStreaming = state.isStreaming,
+                                modelBadge = state.settings.provider.model,
+                                modelGroups = modelGroups,
+                                pendingAttachments = state.pendingAttachments,
+                                permissionMode = state.settings.permissionMode,
+                                telemetry = state.telemetry,
+                                onSend = onSend,
+                                onStop = onStop,
+                                onPickImage = onPickImage,
+                                onPickFile = onPickFile,
+                                onRemoveAttachment = onRemoveAttachment,
+                                onCyclePermission = onCyclePermission,
+                                onSelectModelFromGroup = { channelId, cfg, modelId ->
+                                    onSelectModelFromGroup(channelId, cfg, modelId)
+                                    onToast("已切换模型：$modelId")
                                 },
+                                onOpenSettings = onOpenSettings,
+                                onOpenMarketplace = onOpenMarketplace,
+                                onOpenTasks = {
+                                    prevTabOrdinal = state.activeTab.ordinal
+                                    if (state.settings.enabledPlugins.contains(PluginIds.KANBAN)) {
+                                        onSelectTab(WorkspaceViewTab.TASKS)
+                                    } else {
+                                        onOpenMarketplace()
+                                    }
+                                },
+                                textFieldState = state.draftField,
+                                canAcceptMessage = canAcceptMessage,
+                                clearTextOnSend = false,
+                                compactMode = compactVertical,
                             )
                         }
-
-                        SilkComposer(
-                            isStreaming = state.isStreaming,
-                            modelBadge = state.settings.provider.model,
-                            modelGroups = modelGroups,
-                            pendingAttachments = state.pendingAttachments,
-                            permissionMode = state.settings.permissionMode,
-                            telemetry = state.telemetry,
-                            onSend = onSend,
-                            onStop = onStop,
-                            onPickImage = onPickImage,
-                            onPickFile = onPickFile,
-                            onRemoveAttachment = onRemoveAttachment,
-                            onCyclePermission = onCyclePermission,
-                            onSelectModelFromGroup = onSelectModelFromGroup,
-                            onOpenSettings = onOpenSettings,
-                            onOpenMarketplace = onOpenMarketplace,
-                            onOpenTasks = {
-                                prevTabOrdinal = state.activeTab.ordinal
-                                if (state.settings.enabledPlugins.contains(PluginIds.KANBAN)) {
-                                    onSelectTab(WorkspaceViewTab.TASKS)
-                                } else {
-                                    onOpenMarketplace()
-                                }
-                            },
-                        )
                     }
                 }
 

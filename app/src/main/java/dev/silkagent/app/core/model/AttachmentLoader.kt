@@ -6,9 +6,17 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.charset.CodingErrorAction
 import java.util.UUID
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -19,7 +27,38 @@ import kotlin.math.roundToInt
  */
 object AttachmentLoader {
     private const val MAX_IMAGE_DIM = 1280
-    private const val MAX_TEXT_BYTES = 48_000
+    internal const val MAX_TEXT_BYTES = 48_000
+    private val imageDecode = Mutex()
+
+    internal fun sampleSize(width: Int, height: Int): Int {
+        require(width > 0 && height > 0) { "不支持的图片格式" }
+        var sample = 1
+        // Preserve enough pixels for the final high-quality scale, but avoid decoding
+        // a full camera frame. Also handle panoramas where one side is very short.
+        while (max(width, height) / sample >= MAX_IMAGE_DIM * 2) sample *= 2
+        return sample
+    }
+
+    internal fun readTextExcerpt(stream: InputStream): String {
+        val bytes = ByteArray(MAX_TEXT_BYTES + 1)
+        var size = 0
+        while (size < bytes.size) {
+            val n = stream.read(bytes, size, bytes.size - size)
+            if (n == -1) break
+            if (n == 0) {
+                val byte = stream.read()
+                if (byte == -1) break
+                bytes[size++] = byte.toByte()
+            } else size += n
+        }
+        if (size <= MAX_TEXT_BYTES) return String(bytes, 0, size, Charsets.UTF_8)
+        // endOfInput=false leaves a partial UTF-8 sequence unconsumed at the limit.
+        val chars = CharBuffer.allocate(MAX_TEXT_BYTES)
+        Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPLACE)
+            .decode(ByteBuffer.wrap(bytes, 0, MAX_TEXT_BYTES), chars, false)
+        chars.flip()
+        return "$chars\n[文件超过 48 KB，仅附加开头部分]"
+    }
 
     suspend fun loadFromUri(context: Context, uri: Uri, forceImage: Boolean = false): Result<ChatAttachment> =
         withContext(Dispatchers.IO) {
@@ -29,43 +68,49 @@ object AttachmentLoader {
                 val name = queryDisplayName(context, uri) ?: if (forceImage) "图片.jpg" else "附件.txt"
                 val isImage = forceImage || mime.startsWith("image/")
 
-                if (isImage) {
-                    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: error("无法读取图片内容")
-                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        ?: error("不支持的图片格式")
-                    val scaled = downscaleIfNeeded(bitmap)
+                if (isImage) imageDecode.withLock {
+                    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+                    options.inSampleSize = sampleSize(options.outWidth, options.outHeight)
+                    options.inJustDecodeBounds = false
+                    ensureActive()
+                    val bitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+                        ?: error("无法解码图片")
                     val out = ByteArrayOutputStream()
-                    scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
-                    if (scaled !== bitmap) scaled.recycle()
-                    bitmap.recycle()
-                    val jpegBytes = out.toByteArray()
-                    val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+                    try {
+                        ensureActive()
+                        val scaled = downscaleIfNeeded(bitmap)
+                        try {
+                            check(scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)) { "图片压缩失败" }
+                        } finally {
+                            if (scaled !== bitmap) scaled.recycle()
+                        }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                    ensureActive()
+                    val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
                     ChatAttachment(
                         id = "att_${UUID.randomUUID().toString().take(8)}",
                         name = name,
                         mimeType = "image/jpeg",
                         kind = AttachmentKind.IMAGE,
                         data = b64,
-                        sizeBytes = jpegBytes.size.toLong(),
+                        sizeBytes = out.size().toLong(),
                     )
                 } else {
-                    val rawBytes = resolver.openInputStream(uri)?.use { stream ->
-                        val buf = ByteArray(MAX_TEXT_BYTES)
-                        val read = stream.read(buf)
-                        if (read <= 0) ByteArray(0) else buf.copyOf(read)
-                    } ?: error("无法读取文件内容")
-                    val text = rawBytes.toString(Charsets.UTF_8)
+                    val text = resolver.openInputStream(uri)?.use { readTextExcerpt(it) }
+                        ?: error("无法读取文件内容")
                     ChatAttachment(
                         id = "att_${UUID.randomUUID().toString().take(8)}",
                         name = name,
                         mimeType = mime,
                         kind = AttachmentKind.TEXT_FILE,
                         data = text,
-                        sizeBytes = rawBytes.size.toLong(),
+                        sizeBytes = text.toByteArray().size.toLong(),
                     )
                 }
-            }
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
     private fun downscaleIfNeeded(src: Bitmap): Bitmap {

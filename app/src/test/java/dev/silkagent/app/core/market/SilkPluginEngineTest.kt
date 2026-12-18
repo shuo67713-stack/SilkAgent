@@ -3,6 +3,21 @@ package dev.silkagent.app.core.market
 import dev.silkagent.app.core.model.AppSettings
 import dev.silkagent.app.core.model.CustomPluginSpec
 import dev.silkagent.app.core.model.CustomThemePack
+import dev.silkagent.app.core.model.MarketIndexSource
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -172,6 +187,149 @@ class SilkPluginEngineTest {
         assertTrue("shuo67713-stack/silk-core-runtime" in parsed.favoritePluginIds)
         assertEquals("运行技能", parsed.pluginGroups["shuo67713-stack/silk-core-runtime"])
         assertEquals("推荐必装", parsed.pluginNotes["shuo67713-stack/silk-core-runtime"])
+    }
+
+    @Test
+    fun parseCatalogStreamSkipsMalformedItemsAndDefaultsInvalidCounters() {
+        val raw = """
+            {
+              "count": "not-a-number",
+              "plugins": [
+                {"name":"good-plugin","owner":"owner","stars":"many","downloads":-8,"description":{"en":"usable"}},
+                null,
+                {"owner":"missing-name"},
+                {"name":"good-plugin","owner":"owner","stars":900}
+              ]
+            }
+        """.trimIndent()
+        val parsed = SilkPluginEngine.parseCatalogStreamForTesting(
+            ByteArrayInputStream(raw.toByteArray()),
+            "simulated source",
+        )
+
+        assertEquals(1, parsed.plugins.size)
+        assertEquals(0, parsed.plugins.single().stars)
+        assertEquals(0, parsed.plugins.single().downloads)
+        assertEquals(1, parsed.totalCount)
+        assertEquals("simulated source", parsed.loadedFrom)
+    }
+
+    @Test
+    fun largeCatalogSearchKeepsOnlyTopCandidatesAndHonorsExclusions() {
+        val catalog = (0 until 12_000).map { index ->
+            CommunityPluginEntry(
+                id = "plugin-$index",
+                name = "plugin-$index",
+                owner = "test",
+                url = "https://example.invalid/$index",
+                descEn = "agent skill collection",
+                stars = index % 5_000,
+            )
+        }
+        val result = SilkPluginEngine.preRankCandidates(catalog, "skill", excludeIds = setOf("plugin-4999"), limit = 25)
+
+        assertEquals(25, result.size)
+        assertFalse(result.any { it.id == "plugin-4999" })
+        // Scores intentionally bucket stars by 80. Ties preserve catalog order.
+        val expected = catalog.filterNot { it.id == "plugin-4999" }.sortedByDescending { it.stars / 80 }.take(25)
+        assertEquals(expected, result)
+        assertTrue(SilkPluginEngine.preRankCandidates(catalog, "skill", limit = 0).isEmpty())
+    }
+
+    private fun mockClient(reply: (String) -> String) = OkHttpClient.Builder().addInterceptor { chain ->
+        val request = chain.request()
+        Response.Builder().request(request).code(200).message("OK").protocol(Protocol.HTTP_1_1)
+            .body(reply(request.url.toString()).toResponseBody()).build()
+    }.build()
+
+    private fun catalog(name: String) = """{"plugins":[{"name":"$name","owner":"fixture"}]}"""
+
+    @Test
+    fun forcedRefreshSharesOneRequestPerSourceAndOfflineRestartRespectsDisabledSources() = runBlocking {
+        val dir = Files.createTempDirectory("silk_catalog_fixture").toFile()
+        val calls = AtomicInteger()
+        val entered = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val source = MarketIndexSource("fixture", "extra", "https://extra.invalid/catalog")
+        val client = mockClient { url ->
+            if (calls.incrementAndGet() == 1) {
+                entered.complete(Unit)
+                if (!release.await(5, TimeUnit.SECONDS)) throw IOException("fixture timeout")
+            }
+            when {
+                url.contains("registry.json") -> catalog("skill")
+                url.contains("extra.invalid") -> catalog("extra")
+                else -> catalog("primary")
+            }
+        }
+        try {
+            val engine = SilkPluginEngine(dir, client)
+            val first = async { engine.loadCatalog(extraSources = listOf(source), forceRefresh = true) }
+            withTimeout(5_000) { entered.await() }
+            val second = async(start = CoroutineStart.UNDISPATCHED) {
+                engine.loadCatalog(extraSources = listOf(source), forceRefresh = true)
+            }
+            release.countDown()
+            val loaded = first.await()
+            assertEquals(loaded, second.await())
+            assertEquals(3, calls.get())
+            assertEquals(setOf("skill", "primary", "extra"), loaded.plugins.map { it.name }.toSet())
+            val offline = SilkPluginEngine(dir, mockClient { throw IOException("offline") })
+            val restored = offline.loadCatalog(extraSources = listOf(source), forceRefresh = true)
+            assertEquals(loaded.plugins.map { it.id }, restored.plugins.map { it.id })
+            assertTrue(restored.errorMessage.orEmpty().contains("保留"))
+            val disabled = offline.loadCatalog(extraSources = listOf(source.copy(enabled = false)))
+            assertEquals(setOf("primary", "skill"), disabled.plugins.map { it.name }.toSet())
+        } finally {
+            release.countDown()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cancelledRefreshRestoresPreviousStateAndDoesNotPoisonNextLoad() = runBlocking {
+        val dir = Files.createTempDirectory("silk_cancel_fixture").toFile()
+        val entered = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val requests = AtomicInteger()
+        val client = mockClient {
+            if (requests.incrementAndGet() == 1) {
+                entered.complete(Unit)
+                release.await(5, TimeUnit.SECONDS)
+                throw IOException("cancelled")
+            }
+            catalog("retry")
+        }
+        try {
+            val engine = SilkPluginEngine(dir, client)
+            val job = async { engine.loadCatalog(forceRefresh = true) }
+            withTimeout(5_000) { entered.await() }
+            withTimeout(2_000) { job.cancelAndJoin() }
+            assertFalse(engine.catalogState.value.isLoading)
+            release.countDown()
+            assertEquals("retry", engine.loadCatalog().plugins.single().name)
+            assertFalse(dir.listFiles().orEmpty().any { it.extension == "tmp" })
+        } finally {
+            release.countDown()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun failedUpdatePreservesInstalledSkillAndRejectsForeignRemovalPath() = runBlocking {
+        val dir = Files.createTempDirectory("silk_install_fixture").toFile()
+        try {
+            val installed = File(dir, "silk-plugins/fixture").apply { mkdirs() }
+            val skill = File(installed, "SKILL.md").apply { writeText("previous") }
+            val engine = SilkPluginEngine(dir, mockClient { throw IOException("offline") })
+            val entry = CommunityPluginEntry("fixture", "fixture", "mock", "", npm = "fixture")
+            assertFalse(engine.installCommunityPlugin(entry).success)
+            engine.removePluginFiles(CustomPluginSpec("other", "other", "mock", localPath = installed.path))
+            assertEquals("previous", skill.readText())
+            assertEquals(listOf("fixture"), installed.parentFile!!.list().orEmpty().toList())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test
