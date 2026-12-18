@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
@@ -104,6 +105,7 @@ fun SilkChatList(
     chatLayoutStyle: ChatLayoutStyle = ChatLayoutStyle.DOCUMENT,
     showMinimapRail: Boolean,
     onStarterClick: (String) -> Unit,
+    onRegenerateLast: () -> Unit = {},
     onToast: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -172,7 +174,9 @@ fun SilkChatList(
                 ) { message ->
                     ChatMessageRow(
                         message = message,
+                        isLastAssistant = message.id == messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.id,
                         chatLayoutStyle = chatLayoutStyle,
+                        onRegenerate = onRegenerateLast,
                         onToast = onToast,
                     )
                 }
@@ -292,9 +296,10 @@ private fun EmptyHeroView(
     val palette = LocalSilkPalette.current
     val starters = remember {
         listOf(
-            "帮我把今天的开发需求拆解成可执行任务清单",
-            "Write a lock-free 120Hz frame coalescer in Kotlin",
-            "分析 Android WebView 与 Jetpack Compose 的渲染管线差异",
+            "读懂报错：请帮我分析一段报错日志的根因、修法和验证方式",
+            "任务拆解：把今天的开发需求拆解成可执行步骤并给出优先级",
+            "代码审查：检查以下代码的并发安全、性能瓶颈与边界条件",
+            "设备巡检：/shell id && uname -a && free -m",
         )
     }
 
@@ -323,7 +328,7 @@ private fun EmptyHeroView(
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "120Hz 原生工作台 · 当前模型 $modelName",
+            text = "120Hz 原生微内核工作台 · 当前模型 $modelName",
             color = palette.textSecondary,
             fontSize = 13.sp,
         )
@@ -360,7 +365,9 @@ private fun EmptyHeroView(
 @Composable
 private fun ChatMessageRow(
     message: ChatMessage,
+    isLastAssistant: Boolean,
     chatLayoutStyle: ChatLayoutStyle,
+    onRegenerate: () -> Unit,
     onToast: (String) -> Unit,
 ) {
     val palette = LocalSilkPalette.current
@@ -510,6 +517,19 @@ private fun ChatMessageRow(
                             modifier = Modifier.size(14.dp),
                         )
                     }
+                    if (isLastAssistant) {
+                        IconButton(
+                            onClick = onRegenerate,
+                            modifier = Modifier.size(26.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "重新生成",
+                                tint = palette.textMuted,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
                     Text(
                         text = timeLabel,
                         color = palette.textMuted,
@@ -517,7 +537,7 @@ private fun ChatMessageRow(
                     )
                     if (message.tokensPerSec > 0f) {
                         Text(
-                            text = "${String.format(Locale.US, "%.0f", message.tokensPerSec)} tok/s",
+                            text = "${String.format(Locale.US, "%.0f", message.tokensPerSec)} 词/秒",
                             color = palette.textMuted,
                             fontSize = 11.sp,
                         )
@@ -797,6 +817,7 @@ fun SilkComposer(
     isStreaming: Boolean,
     modelBadge: String,
     presetId: String,
+    discoveredModels: List<String> = emptyList(),
     permissionMode: AgentPermissionMode,
     telemetry: SessionTelemetry,
     onSend: (String) -> Unit,
@@ -804,6 +825,7 @@ fun SilkComposer(
     onCyclePermission: () -> Unit,
     onQuickSelectModel: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenMarketplace: () -> Unit,
     onOpenTasks: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -813,6 +835,9 @@ fun SilkComposer(
     var showModelMenu by remember { mutableStateOf(false) }
     var showPlusMenu by remember { mutableStateOf(false) }
     val preset = remember(presetId) { ProviderPresets.byId(presetId) }
+    val quickModels = remember(preset, discoveredModels) {
+        (discoveredModels + preset.suggestedModels).distinct().take(12)
+    }
 
     Column(
         modifier = modifier
@@ -841,9 +866,9 @@ fun SilkComposer(
                         Box(modifier = Modifier.fillMaxWidth()) {
                             if (textFieldState.text.isEmpty()) {
                                 Text(
-                                    text = "发消息或创建任务，/task 添加清单，/new 新建会话",
+                                    text = "输入消息，或用 /task 记任务、/shell 跑命令、/mem 存记忆",
                                     color = palette.textMuted,
-                                    fontSize = 14.5.sp,
+                                    fontSize = 14.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -884,16 +909,24 @@ fun SilkComposer(
                             DropdownMenu(
                                 expanded = showPlusMenu,
                                 onDismissRequest = { showPlusMenu = false },
+                                containerColor = palette.settingsCard,
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("打开任务清单") },
+                                    text = { Text("插件市场", color = palette.textPrimary) },
+                                    onClick = {
+                                        showPlusMenu = false
+                                        onOpenMarketplace()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("任务清单", color = palette.textPrimary) },
                                     onClick = {
                                         showPlusMenu = false
                                         onOpenTasks()
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("模型与 API 设置") },
+                                    text = { Text("模型与接口配置", color = palette.textPrimary) },
                                     onClick = {
                                         showPlusMenu = false
                                         onOpenSettings()
@@ -962,12 +995,14 @@ fun SilkComposer(
                             DropdownMenu(
                                 expanded = showModelMenu,
                                 onDismissRequest = { showModelMenu = false },
+                                containerColor = palette.settingsCard,
                             ) {
-                                for (suggested in preset.suggestedModels) {
+                                for (suggested in quickModels) {
                                     DropdownMenuItem(
                                         text = {
                                             Text(
                                                 text = suggested,
+                                                color = if (suggested == modelBadge) palette.accent else palette.textPrimary,
                                                 fontWeight = if (suggested == modelBadge) FontWeight.SemiBold else FontWeight.Normal,
                                             )
                                         },
@@ -978,7 +1013,7 @@ fun SilkComposer(
                                     )
                                 }
                                 DropdownMenuItem(
-                                    text = { Text("全部模型与 API 设置…", color = palette.accent) },
+                                    text = { Text("全部模型与中转站设置…", color = palette.accent) },
                                     onClick = {
                                         showModelMenu = false
                                         onOpenSettings()
@@ -1050,7 +1085,7 @@ fun SilkComposer(
                     modifier = Modifier.size(13.dp),
                 )
                 val speedPart = if (telemetry.tokensPerSec > 0f) {
-                    " · ${String.format(Locale.US, "%.0f", telemetry.tokensPerSec)} tok/s"
+                    " · ${String.format(Locale.US, "%.0f", telemetry.tokensPerSec)} 词/秒"
                 } else ""
                 Text(
                     text = "${telemetry.turns} 轮 ${telemetry.steps} 步$speedPart",
@@ -1070,7 +1105,7 @@ fun SilkComposer(
                     modifier = Modifier.size(13.dp),
                 )
                 Text(
-                    text = "${formatTokenCount(telemetry.estimatedTokens)} tok",
+                    text = "${formatTokenCount(telemetry.estimatedTokens)} 词元",
                     color = palette.textMuted,
                     fontSize = 11.5.sp,
                 )

@@ -2,7 +2,14 @@
 -keepattributes *Annotation*, InnerClasses
 -dontnote kotlinx.serialization.AnnotationsKt
 
-# kotlinx.serialization
+# kotlinx.serialization (models & transport)
+-keep,includedescriptorclasses class dev.silkagent.app.core.model.**$$serializer { *; }
+-keepclassmembers class dev.silkagent.app.core.model.** {
+    *** Companion;
+}
+-keepclasseswithmembers class dev.silkagent.app.core.model.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 -keep,includedescriptorclasses class dev.silkagent.app.core.transport.**$$serializer { *; }
 -keepclassmembers class dev.silkagent.app.core.transport.** {
     *** Companion;
@@ -10,6 +17,10 @@
 -keepclasseswithmembers class dev.silkagent.app.core.transport.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+
+# Shizuku API & reflection
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
 
 # Room entities
 -keep class * extends androidx.room.RoomDatabase

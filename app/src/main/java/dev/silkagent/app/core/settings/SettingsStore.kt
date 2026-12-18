@@ -13,11 +13,17 @@ import dev.silkagent.app.core.model.AgentBotPreset
 import dev.silkagent.app.core.model.AgentPermissionMode
 import dev.silkagent.app.core.model.AppSettings
 import dev.silkagent.app.core.model.ChatLayoutStyle
+import dev.silkagent.app.core.model.CustomPluginSpec
 import dev.silkagent.app.core.model.DefaultBotPresets
+import dev.silkagent.app.core.model.MemoryNote
 import dev.silkagent.app.core.model.MotionMode
+import dev.silkagent.app.core.model.PluginIds
+import dev.silkagent.app.core.model.PrivilegeMode
 import dev.silkagent.app.core.model.ProviderConfig
 import dev.silkagent.app.core.model.ProviderPresets
 import dev.silkagent.app.core.model.ProviderProtocol
+import dev.silkagent.app.core.model.SavedChannelProfile
+import dev.silkagent.app.core.model.SshHostConfig
 import dev.silkagent.app.core.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -37,18 +43,27 @@ class SettingsStore(private val context: Context) {
         val PRESET_ID = stringPreferencesKey("provider_preset_id")
         val PROTOCOL = stringPreferencesKey("provider_protocol")
         val BASE_URL = stringPreferencesKey("provider_base_url")
+        val CUSTOM_PATH = stringPreferencesKey("provider_custom_path")
+        val CUSTOM_HEADERS = stringPreferencesKey("provider_custom_headers")
         val API_KEY = stringPreferencesKey("provider_api_key")
         val MODEL = stringPreferencesKey("provider_model")
         val SYSTEM_PROMPT = stringPreferencesKey("provider_system_prompt")
         val TEMPERATURE = floatPreferencesKey("provider_temperature")
+        val SAVED_CHANNELS_JSON = stringPreferencesKey("saved_channels_json")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val MOTION_MODE = stringPreferencesKey("motion_mode")
         val CHAT_LAYOUT_STYLE = stringPreferencesKey("chat_layout_style")
         val PERMISSION_MODE = stringPreferencesKey("permission_mode")
+        val PRIVILEGE_MODE = stringPreferencesKey("privilege_mode")
         val FROSTED_GLASS = booleanPreferencesKey("enable_frosted_glass")
         val CONTEXT_WINDOW = intPreferencesKey("context_window_tokens")
         val ACTIVE_BOT_ID = stringPreferencesKey("active_bot_id")
         val BOTS_JSON = stringPreferencesKey("bots_json")
+        val ENABLED_PLUGINS_JSON = stringPreferencesKey("enabled_plugins_json")
+        val CUSTOM_PLUGINS_JSON = stringPreferencesKey("custom_plugins_json")
+        val SSH_HOSTS_JSON = stringPreferencesKey("ssh_hosts_json")
+        val MEMORIES_JSON = stringPreferencesKey("memories_json")
+        val DISCOVERED_MODELS_JSON = stringPreferencesKey("discovered_models_json")
     }
 
     val settingsFlow: Flow<AppSettings> = context.silkDataStore.data.map { prefs ->
@@ -61,18 +76,27 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.PRESET_ID] = next.provider.presetId
             prefs[Keys.PROTOCOL] = next.provider.protocol.name
             prefs[Keys.BASE_URL] = next.provider.baseUrl.trim()
+            prefs[Keys.CUSTOM_PATH] = next.provider.customPath.trim()
+            prefs[Keys.CUSTOM_HEADERS] = next.provider.customHeaders
             prefs[Keys.API_KEY] = next.provider.apiKey.trim()
             prefs[Keys.MODEL] = next.provider.model.trim()
             prefs[Keys.SYSTEM_PROMPT] = next.provider.systemPrompt
             prefs[Keys.TEMPERATURE] = next.provider.temperature.coerceIn(0f, 2f)
+            prefs[Keys.SAVED_CHANNELS_JSON] = json.encodeToString(next.savedChannels)
             prefs[Keys.THEME_MODE] = next.themeMode.name
             prefs[Keys.MOTION_MODE] = next.motionMode.name
             prefs[Keys.CHAT_LAYOUT_STYLE] = next.chatLayoutStyle.name
             prefs[Keys.PERMISSION_MODE] = next.permissionMode.name
+            prefs[Keys.PRIVILEGE_MODE] = next.privilegeMode.name
             prefs[Keys.FROSTED_GLASS] = next.enableFrostedGlass
             prefs[Keys.CONTEXT_WINDOW] = next.contextWindowTokens.coerceIn(4_096, 2_000_000)
             prefs[Keys.ACTIVE_BOT_ID] = next.activeBotId
             prefs[Keys.BOTS_JSON] = json.encodeToString(next.bots.ifEmpty { DefaultBotPresets.defaults })
+            prefs[Keys.ENABLED_PLUGINS_JSON] = json.encodeToString(next.enabledPlugins.toList())
+            prefs[Keys.CUSTOM_PLUGINS_JSON] = json.encodeToString(next.customPlugins)
+            prefs[Keys.SSH_HOSTS_JSON] = json.encodeToString(next.sshHosts)
+            prefs[Keys.MEMORIES_JSON] = json.encodeToString(next.memories)
+            prefs[Keys.DISCOVERED_MODELS_JSON] = json.encodeToString(next.discoveredModels)
         }
     }
 
@@ -94,6 +118,10 @@ class SettingsStore(private val context: Context) {
         val permissionMode = prefs[Keys.PERMISSION_MODE]
             ?.let { runCatching { AgentPermissionMode.valueOf(it) }.getOrNull() }
             ?: AgentPermissionMode.CREATOR
+        val privilegeMode = prefs[Keys.PRIVILEGE_MODE]
+            ?.let { runCatching { PrivilegeMode.valueOf(it) }.getOrNull() }
+            ?: PrivilegeMode.AUTO
+
         val bots = prefs[Keys.BOTS_JSON]
             ?.let { raw -> runCatching { json.decodeFromString<List<AgentBotPreset>>(raw) }.getOrNull() }
             ?.takeIf { it.isNotEmpty() }
@@ -102,25 +130,53 @@ class SettingsStore(private val context: Context) {
             ?.takeIf { id -> bots.any { it.id == id } }
             ?: bots.first().id
 
+        val savedChannels = prefs[Keys.SAVED_CHANNELS_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<List<SavedChannelProfile>>(raw) }.getOrNull() }
+            ?: emptyList()
+        val enabledPlugins = prefs[Keys.ENABLED_PLUGINS_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<List<String>>(raw).toSet() }.getOrNull() }
+            ?: PluginIds.defaultEnabled
+        val customPlugins = prefs[Keys.CUSTOM_PLUGINS_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<List<CustomPluginSpec>>(raw) }.getOrNull() }
+            ?: emptyList()
+        val sshHosts = prefs[Keys.SSH_HOSTS_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<List<SshHostConfig>>(raw) }.getOrNull() }
+            ?: emptyList()
+        val memories = prefs[Keys.MEMORIES_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<List<MemoryNote>>(raw) }.getOrNull() }
+            ?: emptyList()
+        val discoveredModels = prefs[Keys.DISCOVERED_MODELS_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<List<String>>(raw) }.getOrNull() }
+            ?: emptyList()
+
         return AppSettings(
             provider = ProviderConfig(
                 presetId = presetId,
                 protocol = protocol,
                 baseUrl = prefs[Keys.BASE_URL] ?: preset.defaultBaseUrl,
+                customPath = prefs[Keys.CUSTOM_PATH] ?: "",
+                customHeaders = prefs[Keys.CUSTOM_HEADERS] ?: "",
                 apiKey = prefs[Keys.API_KEY] ?: "",
                 model = prefs[Keys.MODEL] ?: preset.defaultModel,
                 systemPrompt = prefs[Keys.SYSTEM_PROMPT]
-                    ?: "你是 SilkAgent，一个高效、精准、善于拆解任务的原生 AI 助手。",
+                    ?: "你是 SilkAgent，一个高效、精准、善于拆解任务的原生中文 AI 助手。",
                 temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
             ),
+            savedChannels = savedChannels,
             themeMode = themeMode,
             motionMode = motionMode,
             chatLayoutStyle = chatLayoutStyle,
             permissionMode = permissionMode,
+            privilegeMode = privilegeMode,
             enableFrostedGlass = prefs[Keys.FROSTED_GLASS] ?: true,
             contextWindowTokens = prefs[Keys.CONTEXT_WINDOW] ?: 128_000,
             activeBotId = activeBotId,
             bots = bots,
+            enabledPlugins = enabledPlugins,
+            customPlugins = customPlugins,
+            sshHosts = sshHosts,
+            memories = memories,
+            discoveredModels = discoveredModels,
         )
     }
 }

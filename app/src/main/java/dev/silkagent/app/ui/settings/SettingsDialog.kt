@@ -38,24 +38,30 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PersonOutline
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
@@ -79,11 +85,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,15 +114,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.silkagent.app.BuildConfig
+import dev.silkagent.app.core.kernel.KernelMetrics
+import dev.silkagent.app.core.kernel.PluginCategory
+import dev.silkagent.app.core.kernel.SilkPluginCatalog
 import dev.silkagent.app.core.model.AgentBotPreset
 import dev.silkagent.app.core.model.AgentPermissionMode
 import dev.silkagent.app.core.model.AppSettings
 import dev.silkagent.app.core.model.ChatLayoutStyle
+import dev.silkagent.app.core.model.CustomPluginSpec
 import dev.silkagent.app.core.model.MotionMode
+import dev.silkagent.app.core.model.PrivilegeMode
 import dev.silkagent.app.core.model.ProviderConfig
 import dev.silkagent.app.core.model.ProviderPresets
 import dev.silkagent.app.core.model.ProviderProtocol
+import dev.silkagent.app.core.model.SavedChannelProfile
 import dev.silkagent.app.core.model.ThemeMode
+import dev.silkagent.app.core.privilege.PrivilegeStatus
+import dev.silkagent.app.core.transport.ConnectionProbeResult
 import dev.silkagent.app.ui.motion.LocalSilkMotionEnabled
 import dev.silkagent.app.ui.motion.SilkMotion
 import dev.silkagent.app.ui.motion.moPressScale
@@ -122,6 +138,7 @@ import dev.silkagent.app.ui.motion.moRingPulse
 import dev.silkagent.app.ui.motion.moRiseIn
 import dev.silkagent.app.ui.motion.moTickBounce
 import dev.silkagent.app.ui.theme.LocalSilkPalette
+import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
 
@@ -131,19 +148,20 @@ enum class SettingsSection(
     val group: String = "main",
     val keywords: String = "",
 ) {
-    OVERVIEW("概览", Icons.Rounded.GridView, "main", "overview dashboard summary 首页"),
-    ACCOUNT("账户", Icons.Rounded.PersonOutline, "main", "account api key token 密钥"),
-    GENERAL("通用", Icons.Rounded.Settings, "main", "general prompt system 上下文"),
-    APPEARANCE("外观", Icons.Rounded.Palette, "main", "appearance theme motion dark light 动效 主题 气泡 磨砂"),
-    MODELS("模型", Icons.Rounded.Tune, "main", "model provider temperature deepseek claude openai"),
-    TEAM("团队", Icons.Rounded.Groups, "main", "team bot agent 机器人"),
-    CONNECTIONS("连接", Icons.Rounded.Link, "main", "connection endpoint local bridge baseurl"),
-    TOOLS("工具", Icons.Rounded.Widgets, "main", "tools permission capability 权限"),
-    PLUGINS("插件", Icons.Rounded.Extension, "main", "plugins mcp 扩展"),
-    USAGE("用量", Icons.Rounded.Speed, "main", "usage token stats 统计"),
-    ENGINE_PRESETS("引擎预设", Icons.Rounded.Terminal, "engine", "engine codex local runtime"),
-    AGENT_PRESETS("Agent 预设", Icons.Rounded.Hub, "engine", "agent preset workflow"),
-    ABOUT("关于 SilkAgent", Icons.Rounded.Info, "footer", "about version update 版本"),
+    OVERVIEW("概览", Icons.Rounded.GridView, "main", "概览 首页 总览"),
+    ACCOUNT("渠道与密钥", Icons.Rounded.PersonOutline, "main", "账户 密钥 中转站 api key"),
+    GENERAL("通用", Icons.Rounded.Settings, "main", "通用 提示词 上下文"),
+    APPEARANCE("外观与动效", Icons.Rounded.Palette, "main", "外观 主题 动效 气泡 磨砂 弹簧"),
+    MODELS("模型与协议", Icons.Rounded.Tune, "main", "模型 中转站 codex 反重力 claude deepseek"),
+    TEAM("智能体团队", Icons.Rounded.Groups, "main", "团队 智能体 助手 人设"),
+    CONNECTIONS("连接与测速", Icons.Rounded.Link, "main", "连接 中转站 测速 网关"),
+    TOOLS("工具与策略", Icons.Rounded.Widgets, "main", "工具 权限 能力"),
+    MARKETPLACE("插件市场", Icons.Rounded.Storefront, "main", "插件 市场 上下文 任务 ssh 终端 记忆 反重力 codex"),
+    USAGE("用量统计", Icons.Rounded.Speed, "main", "用量 词元 统计"),
+    KERNEL_PRIVILEGE("内核与权限", Icons.Rounded.Security, "engine", "微内核 调度 root shizuku 权限"),
+    ENGINE_PRESETS("引擎快速接入", Icons.Rounded.Terminal, "engine", "引擎 反重力 codex 本地 ollama dsh"),
+    AGENT_PRESETS("智能体预设", Icons.Rounded.Hub, "engine", "预设 工作流"),
+    ABOUT("关于 SilkAgent", Icons.Rounded.Info, "footer", "关于 版本 开源"),
 }
 
 data class SettingsOverviewStats(
@@ -151,14 +169,21 @@ data class SettingsOverviewStats(
     val activeTasksCount: Int = 0,
     val recentTokens: Int = 0,
     val isConnected: Boolean = false,
+    val kernelMetrics: KernelMetrics = KernelMetrics(),
+    val privilegeStatus: PrivilegeStatus = PrivilegeStatus(),
 )
 
 @Composable
 fun SettingsOverlay(
     visible: Boolean,
+    initialSection: SettingsSection = SettingsSection.OVERVIEW,
     settings: AppSettings,
     stats: SettingsOverviewStats,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onTestConnection: suspend (ProviderConfig) -> ConnectionProbeResult,
+    onFetchModels: suspend (ProviderConfig) -> Result<List<String>>,
+    onRefreshPrivilege: () -> Unit,
+    onRequestShizuku: () -> Boolean,
     onToast: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -205,9 +230,14 @@ fun SettingsOverlay(
         ) {
             SettingsModalContent(
                 isWide = isWide,
+                initialSection = initialSection,
                 settings = settings,
                 stats = stats,
                 onUpdateSettings = onUpdateSettings,
+                onTestConnection = onTestConnection,
+                onFetchModels = onFetchModels,
+                onRefreshPrivilege = onRefreshPrivilege,
+                onRequestShizuku = onRequestShizuku,
                 onToast = onToast,
                 onDismiss = onDismiss,
             )
@@ -218,20 +248,33 @@ fun SettingsOverlay(
 @Composable
 private fun SettingsModalContent(
     isWide: Boolean,
+    initialSection: SettingsSection,
     settings: AppSettings,
     stats: SettingsOverviewStats,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onTestConnection: suspend (ProviderConfig) -> ConnectionProbeResult,
+    onFetchModels: suspend (ProviderConfig) -> Result<List<String>>,
+    onRefreshPrivilege: () -> Unit,
+    onRequestShizuku: () -> Boolean,
     onToast: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalSilkPalette.current
     val motionEnabled = LocalSilkMotionEnabled.current
-    var currentSection by remember { mutableStateOf(SettingsSection.OVERVIEW) }
-    var previousIndex by remember { mutableIntStateOf(0) }
-    var narrowShowingDetail by remember { mutableStateOf(false) }
+    var currentSection by remember(initialSection) { mutableStateOf(initialSection) }
+    var previousIndex by remember { mutableIntStateOf(initialSection.ordinal) }
+    var narrowShowingDetail by remember(initialSection) { mutableStateOf(initialSection != SettingsSection.OVERVIEW) }
     var searchQuery by remember { mutableStateOf("") }
     var showConfigModal by remember { mutableStateOf(false) }
     var showNewBotDialog by remember { mutableStateOf(false) }
+    var showImportPluginDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(initialSection) {
+        currentSection = initialSection
+        if (!isWide && initialSection != SettingsSection.OVERVIEW) {
+            narrowShowingDetail = true
+        }
+    }
 
     fun navigateTo(section: SettingsSection) {
         previousIndex = currentSection.ordinal
@@ -242,7 +285,7 @@ private fun SettingsModalContent(
     if (showConfigModal) {
         ConfigJsonDialog(
             settings = settings,
-            onCopy = { onToast("已复制配置文件 JSON") },
+            onCopy = { onToast("已复制配置文件内容") },
             onDismiss = { showConfigModal = false },
         )
     }
@@ -269,10 +312,26 @@ private fun SettingsModalContent(
         )
     }
 
+    if (showImportPluginDialog) {
+        ImportCustomPluginDialog(
+            onImport = { spec ->
+                onUpdateSettings { prev ->
+                    prev.copy(
+                        customPlugins = prev.customPlugins + spec,
+                        enabledPlugins = prev.enabledPlugins + spec.id,
+                    )
+                }
+                showImportPluginDialog = false
+                onToast("已安装第三方插件：${spec.name}")
+            },
+            onDismiss = { showImportPluginDialog = false },
+        )
+    }
+
     val containerModifier = if (isWide) {
         Modifier
             .padding(horizontal = 28.dp, vertical = 24.dp)
-            .widthIn(max = 1040.dp)
+            .widthIn(max = 1060.dp)
             .fillMaxWidth(0.9f)
             .fillMaxHeight(0.88f)
     } else {
@@ -296,6 +355,7 @@ private fun SettingsModalContent(
                 SettingsLeftRail(
                     selected = currentSection,
                     botCount = settings.bots.size,
+                    enabledPluginCount = settings.enabledPlugins.size,
                     searchQuery = searchQuery,
                     onSearchChange = { searchQuery = it },
                     onSelect = ::navigateTo,
@@ -312,14 +372,18 @@ private fun SettingsModalContent(
                     onNavigate = ::navigateTo,
                     onOpenConfig = { showConfigModal = true },
                     onOpenNewBot = { showNewBotDialog = true },
+                    onOpenImportPlugin = { showImportPluginDialog = true },
                     onUpdateSettings = onUpdateSettings,
+                    onTestConnection = onTestConnection,
+                    onFetchModels = onFetchModels,
+                    onRefreshPrivilege = onRefreshPrivilege,
+                    onRequestShizuku = onRequestShizuku,
                     onToast = onToast,
                     onDismiss = onDismiss,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
             }
         } else {
-            // Narrow screen: category list <-> detail pane with MO pane spring transition
             AnimatedContent(
                 targetState = narrowShowingDetail,
                 transitionSpec = {
@@ -341,7 +405,7 @@ private fun SettingsModalContent(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "设置",
+                                text = "设置中心",
                                 color = palette.textPrimary,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -351,6 +415,7 @@ private fun SettingsModalContent(
                         SettingsLeftRail(
                             selected = currentSection,
                             botCount = settings.bots.size,
+                            enabledPluginCount = settings.enabledPlugins.size,
                             searchQuery = searchQuery,
                             onSearchChange = { searchQuery = it },
                             onSelect = ::navigateTo,
@@ -368,7 +433,12 @@ private fun SettingsModalContent(
                         onNavigate = ::navigateTo,
                         onOpenConfig = { showConfigModal = true },
                         onOpenNewBot = { showNewBotDialog = true },
+                        onOpenImportPlugin = { showImportPluginDialog = true },
                         onUpdateSettings = onUpdateSettings,
+                        onTestConnection = onTestConnection,
+                        onFetchModels = onFetchModels,
+                        onRefreshPrivilege = onRefreshPrivilege,
+                        onRequestShizuku = onRequestShizuku,
                         onToast = onToast,
                         onDismiss = onDismiss,
                         modifier = Modifier.fillMaxSize(),
@@ -383,6 +453,7 @@ private fun SettingsModalContent(
 private fun SettingsLeftRail(
     selected: SettingsSection,
     botCount: Int,
+    enabledPluginCount: Int,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     onSelect: (SettingsSection) -> Unit,
@@ -406,7 +477,7 @@ private fun SettingsLeftRail(
             .background(palette.settingsRail)
             .padding(horizontal = 12.dp, vertical = 14.dp),
     ) {
-        // Search box with "Ctrl K" badge matching screenshot
+        // Search box (100% Chinese)
         Surface(
             shape = RoundedCornerShape(9.dp),
             color = palette.settingsCard,
@@ -426,7 +497,7 @@ private fun SettingsLeftRail(
                 Spacer(modifier = Modifier.width(8.dp))
                 Box(modifier = Modifier.weight(1f)) {
                     if (searchQuery.isEmpty()) {
-                        Text("搜索", color = palette.textMuted, fontSize = 13.sp)
+                        Text("搜索设置项", color = palette.textMuted, fontSize = 13.sp)
                     }
                     BasicTextField(
                         value = searchQuery,
@@ -452,7 +523,7 @@ private fun SettingsLeftRail(
                         color = palette.settingsChipBg,
                     ) {
                         Text(
-                            text = "Ctrl K",
+                            text = "快搜",
                             color = palette.textMuted,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium,
@@ -465,7 +536,6 @@ private fun SettingsLeftRail(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Scrollable navigation list
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -476,7 +546,11 @@ private fun SettingsLeftRail(
                 SettingsRailItem(
                     section = sec,
                     selected = sec == selected,
-                    trailingCount = if (sec == SettingsSection.TEAM) botCount else null,
+                    trailingCount = when (sec) {
+                        SettingsSection.TEAM -> botCount
+                        SettingsSection.MARKETPLACE -> enabledPluginCount
+                        else -> null
+                    },
                     onClick = { onSelect(sec) },
                 )
             }
@@ -484,7 +558,7 @@ private fun SettingsLeftRail(
             if (engineSections.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = "引擎",
+                    text = "微内核与引擎",
                     color = palette.textMuted,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
@@ -505,7 +579,6 @@ private fun SettingsLeftRail(
         HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Bottom About + Version/Update pill matching screenshot footer
         val aboutSelected = selected == SettingsSection.ABOUT
         Row(
             modifier = Modifier
@@ -528,7 +601,7 @@ private fun SettingsLeftRail(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = "关于 SilkAgent",
+                    text = "关于本应用",
                     color = if (aboutSelected) palette.textPrimary else palette.textSecondary,
                     fontSize = 13.sp,
                     fontWeight = if (aboutSelected) FontWeight.Medium else FontWeight.Normal,
@@ -608,7 +681,12 @@ private fun SettingsRightPane(
     onNavigate: (SettingsSection) -> Unit,
     onOpenConfig: () -> Unit,
     onOpenNewBot: () -> Unit,
+    onOpenImportPlugin: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onTestConnection: suspend (ProviderConfig) -> ConnectionProbeResult,
+    onFetchModels: suspend (ProviderConfig) -> Result<List<String>>,
+    onRefreshPrivilege: () -> Unit,
+    onRequestShizuku: () -> Boolean,
     onToast: (String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -621,7 +699,6 @@ private fun SettingsRightPane(
             .background(palette.settingsPane)
             .padding(horizontal = 26.dp, vertical = 20.dp),
     ) {
-        // Top header: Title + "打开配置文件" pill + Close button
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -675,7 +752,6 @@ private fun SettingsRightPane(
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        // Animated category content with MO soft-spring pane transition
         AnimatedContent(
             targetState = section,
             transitionSpec = {
@@ -725,10 +801,40 @@ private fun SettingsRightPane(
                     SettingsSection.MODELS, SettingsSection.ACCOUNT, SettingsSection.CONNECTIONS -> ProviderConfigSection(
                         section = target,
                         settings = settings,
-                        onSaveProvider = { nextProvider ->
-                            onUpdateSettings { it.copy(provider = nextProvider) }
-                            onToast("已保存服务商与模型配置")
+                        onUpdateSettings = onUpdateSettings,
+                        onTestConnection = onTestConnection,
+                        onFetchModels = onFetchModels,
+                        onToast = onToast,
+                    )
+
+                    SettingsSection.MARKETPLACE -> PluginMarketplaceSection(
+                        settings = settings,
+                        onTogglePlugin = { pluginId, enable ->
+                            onUpdateSettings { prev ->
+                                val next = if (enable) prev.enabledPlugins + pluginId else prev.enabledPlugins - pluginId
+                                prev.copy(enabledPlugins = next)
+                            }
+                            onToast(if (enable) "插件已挂载生效" else "插件已卸载")
                         },
+                        onDeleteCustomPlugin = { pluginId ->
+                            onUpdateSettings { prev ->
+                                prev.copy(
+                                    customPlugins = prev.customPlugins.filterNot { it.id == pluginId },
+                                    enabledPlugins = prev.enabledPlugins - pluginId,
+                                )
+                            }
+                            onToast("已移除第三方插件")
+                        },
+                        onOpenImport = onOpenImportPlugin,
+                    )
+
+                    SettingsSection.KERNEL_PRIVILEGE -> KernelAndPrivilegeSection(
+                        settings = settings,
+                        stats = stats,
+                        onUpdateSettings = onUpdateSettings,
+                        onRefreshPrivilege = onRefreshPrivilege,
+                        onRequestShizuku = onRequestShizuku,
+                        onToast = onToast,
                     )
 
                     SettingsSection.GENERAL -> GeneralSection(
@@ -760,7 +866,7 @@ private fun SettingsRightPane(
                                     activeBotId = if (prev.activeBotId == botId) remaining.first().id else prev.activeBotId,
                                 )
                             }
-                            onToast("已移除 Bot")
+                            onToast("已移除智能体")
                         },
                         onOpenNewBot = onOpenNewBot,
                     )
@@ -770,21 +876,21 @@ private fun SettingsRightPane(
                         onUpdateSettings = onUpdateSettings,
                     )
 
-                    SettingsSection.PLUGINS, SettingsSection.ENGINE_PRESETS -> PluginsAndEngineSection(
-                        isEngine = target == SettingsSection.ENGINE_PRESETS,
+                    SettingsSection.ENGINE_PRESETS -> EngineQuickConnectSection(
                         settings = settings,
-                        onApplyLocalPreset = { baseUrl, model ->
+                        onApplyPreset = { presetId, protocol, baseUrl, path, model ->
                             onUpdateSettings { prev ->
                                 prev.copy(
                                     provider = prev.provider.copy(
-                                        presetId = ProviderPresets.localEngine.id,
-                                        protocol = ProviderProtocol.OPENAI_COMPATIBLE,
+                                        presetId = presetId,
+                                        protocol = protocol,
                                         baseUrl = baseUrl,
+                                        customPath = path,
                                         model = model,
                                     ),
                                 )
                             }
-                            onToast("已套用引擎预设：$model")
+                            onToast("已切换引擎模板：$model")
                         },
                     )
 
@@ -822,11 +928,6 @@ private fun CloseCircleButton(onClick: () -> Unit) {
     }
 }
 
-/**
- * Exact recreation of the user's screenshot Overview dashboard:
- * - Top "团队" section with Bot cards (Chief, SilkCode, ...) + dashed "+ 新 Bot" card
- * - 2x3 Bento Summary Grid (模型 / 连接 / 工具 / 近7天 / 定时任务 / 外观 with dual-dot light/dark switch)
- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OverviewDashboardSection(
@@ -838,9 +939,10 @@ private fun OverviewDashboardSection(
     onToggleDarkLight: (ThemeMode) -> Unit,
 ) {
     val palette = LocalSilkPalette.current
-    val totalModels = remember { ProviderPresets.all.sumOf { it.suggestedModels.size } }
+    val totalModels = remember(settings.discoveredModels) {
+        (settings.discoveredModels + ProviderPresets.all.flatMap { it.suggestedModels }).distinct().size
+    }
 
-    // 1. 团队 Section Header
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -853,13 +955,12 @@ private fun OverviewDashboardSection(
             fontWeight = FontWeight.Medium,
         )
         Text(
-            text = "Bot · ${settings.bots.size}   群聊 · 0",
+            text = "智能体 · ${settings.bots.size}   群聊 · 0",
             color = palette.textMuted,
             fontSize = 12.sp,
         )
     }
 
-    // Bot Cards Row + Dashed "+ 新 Bot" Card
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -909,7 +1010,6 @@ private fun OverviewDashboardSection(
             }
         }
 
-        // Dashed "+ 新 Bot" card matching screenshot
         val dashColor = palette.settingsCardBorder
         Box(
             modifier = Modifier
@@ -937,12 +1037,12 @@ private fun OverviewDashboardSection(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
-                    contentDescription = "新 Bot",
+                    contentDescription = "新建智能体",
                     tint = palette.textSecondary,
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
-                    text = "新 Bot",
+                    text = "新智能体",
                     color = palette.textSecondary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
@@ -953,20 +1053,18 @@ private fun OverviewDashboardSection(
 
     Spacer(modifier = Modifier.height(4.dp))
 
-    // 2. 2x3 Bento Summary Grid (3 cols on wide, 2 cols on narrow)
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val cols = if (maxWidth >= 560.dp) 3 else 2
 
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (cols == 3) {
-                // Row 1: 模型 | 连接 | 工具
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     OverviewBentoCard(
                         icon = Icons.Rounded.Tune,
-                        title = "模型",
+                        title = "模型与渠道",
                         staggerIndex = 0,
                         onClick = { onNavigate(SettingsSection.MODELS) },
                         modifier = Modifier.weight(1f),
@@ -977,41 +1075,40 @@ private fun OverviewDashboardSection(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            BentoPillChip("DeepSeek")
-                            BentoPillChip("Claude")
-                            BentoPillChip("Local")
+                            BentoPillChip("中转站")
+                            BentoPillChip("反重力")
+                            BentoPillChip("Codex")
                         }
                     }
 
                     OverviewBentoCard(
-                        icon = Icons.Rounded.Link,
-                        title = "连接",
+                        icon = Icons.Rounded.Security,
+                        title = "权限与连接",
                         staggerIndex = 1,
-                        onClick = { onNavigate(SettingsSection.CONNECTIONS) },
+                        onClick = { onNavigate(SettingsSection.KERNEL_PRIVILEGE) },
                         modifier = Modifier.weight(1f),
                     ) {
                         BentoMetricRow(
                             value = if (stats.isConnected) "1" else "0",
-                            unit = "已连接",
+                            unit = "已连通",
                         )
                         Spacer(modifier = Modifier.height(10.dp))
-                        BentoPillChip(ProviderPresets.byId(settings.provider.presetId).name)
+                        BentoPillChip(stats.privilegeStatus.activeChannelLabel)
                     }
 
                     OverviewBentoCard(
-                        icon = Icons.Rounded.Widgets,
-                        title = "工具",
+                        icon = Icons.Rounded.Storefront,
+                        title = "插件市场",
                         staggerIndex = 2,
-                        onClick = { onNavigate(SettingsSection.TOOLS) },
+                        onClick = { onNavigate(SettingsSection.MARKETPLACE) },
                         modifier = Modifier.weight(1f),
                     ) {
-                        BentoMetricRow(value = "7", unit = "项能力")
+                        BentoMetricRow(value = settings.enabledPlugins.size.toString(), unit = "项已装")
                         Spacer(modifier = Modifier.height(10.dp))
-                        BentoPillChip("插件")
+                        BentoPillChip("微内核")
                     }
                 }
 
-                // Row 2: 近 7 天 | 定时任务 | 外观
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1025,20 +1122,20 @@ private fun OverviewDashboardSection(
                     ) {
                         BentoMetricRow(
                             value = if (stats.recentTokens > 0) formatCompactTokens(stats.recentTokens) else "—",
-                            unit = "Token",
+                            unit = "词元",
                         )
                     }
 
                     OverviewBentoCard(
                         icon = Icons.Rounded.Schedule,
-                        title = "定时任务",
+                        title = "待办任务",
                         staggerIndex = 4,
                         onClick = { onNavigate(SettingsSection.GENERAL) },
                         modifier = Modifier.weight(1f),
                     ) {
                         BentoMetricRow(
                             value = stats.activeTasksCount.toString(),
-                            unit = "个运行中",
+                            unit = "个进行中",
                         )
                     }
 
@@ -1051,65 +1148,39 @@ private fun OverviewDashboardSection(
                     )
                 }
             } else {
-                // 2-column layout for narrower screens
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OverviewBentoCard(
                         icon = Icons.Rounded.Tune,
-                        title = "模型",
+                        title = "模型与渠道",
                         staggerIndex = 0,
                         onClick = { onNavigate(SettingsSection.MODELS) },
                         modifier = Modifier.weight(1f),
                     ) {
                         BentoMetricRow(value = totalModels.toString(), unit = "个模型")
-                        Spacer(modifier = Modifier.height(8.dp))
-                        BentoPillChip(ProviderPresets.byId(settings.provider.presetId).name)
                     }
                     OverviewBentoCard(
-                        icon = Icons.Rounded.Link,
-                        title = "连接",
+                        icon = Icons.Rounded.Storefront,
+                        title = "插件市场",
                         staggerIndex = 1,
-                        onClick = { onNavigate(SettingsSection.CONNECTIONS) },
+                        onClick = { onNavigate(SettingsSection.MARKETPLACE) },
                         modifier = Modifier.weight(1f),
                     ) {
-                        BentoMetricRow(value = if (stats.isConnected) "1" else "0", unit = "已连接")
+                        BentoMetricRow(value = settings.enabledPlugins.size.toString(), unit = "项已装")
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OverviewBentoCard(
-                        icon = Icons.Rounded.Widgets,
-                        title = "工具",
+                        icon = Icons.Rounded.Security,
+                        title = "内核与权限",
                         staggerIndex = 2,
-                        onClick = { onNavigate(SettingsSection.TOOLS) },
+                        onClick = { onNavigate(SettingsSection.KERNEL_PRIVILEGE) },
                         modifier = Modifier.weight(1f),
                     ) {
-                        BentoMetricRow(value = "7", unit = "项能力")
-                    }
-                    OverviewBentoCard(
-                        icon = Icons.Rounded.Speed,
-                        title = "近 7 天",
-                        staggerIndex = 3,
-                        onClick = { onNavigate(SettingsSection.USAGE) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        BentoMetricRow(
-                            value = if (stats.recentTokens > 0) formatCompactTokens(stats.recentTokens) else "—",
-                            unit = "Token",
-                        )
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OverviewBentoCard(
-                        icon = Icons.Rounded.Schedule,
-                        title = "定时任务",
-                        staggerIndex = 4,
-                        onClick = { onNavigate(SettingsSection.GENERAL) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        BentoMetricRow(value = stats.activeTasksCount.toString(), unit = "个运行中")
+                        BentoPillChip(stats.privilegeStatus.activeChannelLabel)
                     }
                     AppearanceBentoCard(
                         settings = settings,
-                        staggerIndex = 5,
+                        staggerIndex = 3,
                         onClick = { onNavigate(SettingsSection.APPEARANCE) },
                         onToggleDarkLight = onToggleDarkLight,
                         modifier = Modifier.weight(1f),
@@ -1140,9 +1211,7 @@ private fun OverviewBentoCard(
             .moRiseIn(key = "bento_$title", staggerIndex = staggerIndex, offsetDp = 16.dp)
             .moPressScale(),
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(16.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1201,7 +1270,7 @@ private fun AppearanceBentoCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (palette.isDark) "SilkDark" else "SilkLight",
+                    text = if (palette.isDark) "深炭黑" else "柔光白",
                     color = palette.textPrimary,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
@@ -1210,7 +1279,7 @@ private fun AppearanceBentoCard(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "${settings.chatLayoutStyle.label} · ${settings.motionMode.label}",
+                    text = "${settings.chatLayoutStyle.label} · 动效${settings.motionMode.label}",
                     color = palette.textMuted,
                     fontSize = 11.5.sp,
                     maxLines = 1,
@@ -1218,7 +1287,6 @@ private fun AppearanceBentoCard(
                 )
             }
             Spacer(modifier = Modifier.width(8.dp))
-            // Exact dual-dot Light / Dark pill switcher from user's screenshot
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(9.dp))
@@ -1231,12 +1299,7 @@ private fun AppearanceBentoCard(
                         .clickable { onToggleDarkLight(ThemeMode.LIGHT) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF4F6BFF)),
-                    )
+                    Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(Color(0xFF4F6BFF)))
                 }
                 Box(
                     modifier = Modifier
@@ -1245,12 +1308,131 @@ private fun AppearanceBentoCard(
                         .clickable { onToggleDarkLight(ThemeMode.DARK) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF6B8AFF)),
-                    )
+                    Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(Color(0xFF6B8AFF)))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Full Microkernel Plugin Marketplace:
+ * Install / uninstall workspace tabs (上下文洞察, 任务看板, SSH 远程, 特权终端, 长期记忆),
+ * third-party engines (反重力, Codex, 中转站路由), or import custom plugins.
+ */
+@Composable
+private fun PluginMarketplaceSection(
+    settings: AppSettings,
+    onTogglePlugin: (String, Boolean) -> Unit,
+    onDeleteCustomPlugin: (String) -> Unit,
+    onOpenImport: () -> Unit,
+) {
+    val palette = LocalSilkPalette.current
+    var selectedCategory by remember { mutableStateOf<PluginCategory?>(null) }
+    val allPlugins = remember(settings.customPlugins) {
+        SilkPluginCatalog.allPlugins(settings.customPlugins)
+    }
+    val filtered = remember(allPlugins, selectedCategory) {
+        if (selectedCategory == null) allPlugins else allPlugins.filter { it.category == selectedCategory }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            MarketplaceFilterChip("全部", selectedCategory == null) { selectedCategory = null }
+            for (cat in PluginCategory.entries) {
+                MarketplaceFilterChip(cat.label, selectedCategory == cat) { selectedCategory = cat }
+            }
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Surface(
+            onClick = onOpenImport,
+            shape = RoundedCornerShape(9.dp),
+            color = palette.accent,
+            modifier = Modifier.moPressScale(),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                Text("导入扩展", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        filtered.forEachIndexed { idx, plugin ->
+            val installed = settings.enabledPlugins.contains(plugin.id)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = palette.settingsCard,
+                border = BorderStroke(
+                    1.dp,
+                    if (installed) palette.accent.copy(alpha = 0.45f) else palette.settingsCardBorder,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .moRiseIn(key = "mkt_${plugin.id}", staggerIndex = idx, offsetDp = 12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = plugin.name,
+                                color = palette.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            BentoPillChip(plugin.category.label)
+                            Text("v${plugin.version}", color = palette.textMuted, fontSize = 11.sp)
+                        }
+                        Text(
+                            text = plugin.summary,
+                            color = palette.textSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (slot in plugin.slots) {
+                                Text("· ${slot.label}", color = palette.textMuted, fontSize = 11.sp)
+                            }
+                            Text("· ${plugin.author}", color = palette.textMuted, fontSize = 11.sp)
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (!plugin.builtIn) {
+                            IconButton(
+                                onClick = { onDeleteCustomPlugin(plugin.id) },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除插件", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        Switch(
+                            checked = installed,
+                            onCheckedChange = { onTogglePlugin(plugin.id, it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = palette.accent,
+                            ),
+                        )
+                    }
                 }
             }
         }
@@ -1258,77 +1440,482 @@ private fun AppearanceBentoCard(
 }
 
 @Composable
-private fun BentoMetricRow(value: String, unit: String) {
-    val palette = LocalSilkPalette.current
-    Row(
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Text(
-            text = value,
-            color = palette.textPrimary,
-            fontSize = 23.sp,
-            fontWeight = FontWeight.Bold,
-            lineHeight = 26.sp,
-        )
-        Text(
-            text = unit,
-            color = palette.textMuted,
-            fontSize = 12.sp,
-            modifier = Modifier.padding(bottom = 3.dp),
-        )
-    }
-}
-
-@Composable
-private fun BentoPillChip(label: String) {
+private fun MarketplaceFilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val palette = LocalSilkPalette.current
     Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = palette.settingsChipBg,
+        onClick = onClick,
+        shape = RoundedCornerShape(8.dp),
+        color = if (selected) palette.settingsNavActiveBg else palette.settingsChipBg,
+        modifier = Modifier.moPressScale(),
     ) {
         Text(
             text = label,
-            color = palette.textSecondary,
-            fontSize = 11.sp,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            color = if (selected) palette.settingsNavActiveIcon else palette.textSecondary,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
         )
     }
 }
 
+/**
+ * Microkernel Scheduler + Root & Shizuku Privilege Control Panel.
+ */
 @Composable
-private fun BotAvatarBadge(bot: AgentBotPreset, badgeSize: androidx.compose.ui.unit.Dp) {
-    val baseColor = Color(bot.avatarColorHex)
-    Box(modifier = Modifier.size(badgeSize), contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val r = size.minDimension / 2f
-            val c = Offset(size.width / 2f, size.height / 2f)
-            if (bot.avatarIcon == "flower") {
-                // Playful 4-petal coral emblem like screenshot's "asete"
-                val pr = r * 0.56f
-                drawCircle(baseColor, radius = pr, center = Offset(c.x - r * 0.25f, c.y - r * 0.12f))
-                drawCircle(baseColor, radius = pr, center = Offset(c.x + r * 0.25f, c.y - r * 0.12f))
-                drawCircle(baseColor, radius = pr, center = Offset(c.x, c.y - r * 0.34f))
-                drawCircle(baseColor, radius = pr, center = Offset(c.x, c.y + r * 0.26f))
-                drawCircle(Color(0xFF1A1A1E), radius = r * 0.1f, center = Offset(c.x - r * 0.14f, c.y + r * 0.04f))
-                drawCircle(Color(0xFF1A1A1E), radius = r * 0.1f, center = Offset(c.x + r * 0.14f, c.y + r * 0.04f))
-            } else {
-                // Cobalt whale/orb emblem like screenshot's "Chief"
-                drawCircle(baseColor, radius = r * 0.86f, center = c)
-                drawCircle(Color.White.copy(alpha = 0.88f), radius = r * 0.42f, center = Offset(c.x + r * 0.18f, c.y - r * 0.06f))
-                drawCircle(Color(0xFF1A1A2E), radius = r * 0.12f, center = Offset(c.x + r * 0.25f, c.y - r * 0.08f))
+private fun KernelAndPrivilegeSection(
+    settings: AppSettings,
+    stats: SettingsOverviewStats,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onRefreshPrivilege: () -> Unit,
+    onRequestShizuku: () -> Boolean,
+    onToast: (String) -> Unit,
+) {
+    val palette = LocalSilkPalette.current
+    val priv = stats.privilegeStatus
+    val km = stats.kernelMetrics
+
+    SettingsSectionCard(
+        title = "特权执行通道（Root / Shizuku）",
+        subtitle = "为特权终端、SSH 工作区与设备体检提供底层执行权限，默认不常驻后台",
+    ) {
+        SegmentedOptionRow(
+            options = PrivilegeMode.entries,
+            selected = settings.privilegeMode,
+            labelOf = { it.label },
+            onSelect = { mode ->
+                onUpdateSettings { it.copy(privilegeMode = mode) }
+                onToast("执行通道偏好：${mode.label}")
+            },
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = palette.canvas,
+            border = BorderStroke(1.dp, palette.settingsCardBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("当前生效通道：${priv.activeChannelLabel}", color = palette.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("Root 状态：${priv.rootDetail}", color = if (priv.rootAvailable) palette.success else palette.textSecondary, fontSize = 12.sp)
+                Text("Shizuku 状态：${priv.shizukuDetail}", color = if (priv.shizukuGranted) palette.success else palette.textSecondary, fontSize = 12.sp)
             }
         }
-        if (bot.isFeatured) {
-            Icon(
-                imageVector = Icons.Rounded.Star,
-                contentDescription = null,
-                tint = Color(0xFFFBBF24),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .size(14.dp),
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = {
+                    onRefreshPrivilege()
+                    onToast("已重新检测 Root 与 Shizuku 状态")
+                },
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.settingsChipBg),
+                modifier = Modifier.weight(1f).moPressScale(),
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("重新检测", color = palette.textPrimary, fontSize = 13.sp)
+            }
+            Button(
+                onClick = {
+                    val ok = onRequestShizuku()
+                    onToast(if (ok) "已调起 Shizuku 授权弹窗" else "未检测到运行中的 Shizuku 服务，请先启动 Shizuku")
+                },
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                modifier = Modifier.weight(1f).moPressScale(),
+            ) {
+                Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("申请 Shizuku 授权", fontSize = 13.sp)
+            }
+        }
+    }
+
+    SettingsSectionCard(
+        title = "微内核调度器状态（SilkMicroKernel）",
+        subtitle = "隔离网络流式通道 / 工具执行通道 / 后台通道，确保 120Hz 渲染零抢占",
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            KernelStatBox("活跃插件", "${km.activePluginCount}", Modifier.weight(1f))
+            KernelStatBox("运行任务", "${km.activeJobs}", Modifier.weight(1f))
+            KernelStatBox("已完成调度", "${km.completedJobs}", Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun KernelStatBox(label: String, value: String, modifier: Modifier = Modifier) {
+    val palette = LocalSilkPalette.current
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = palette.canvas,
+        modifier = modifier,
+    ) {
+        Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(value, color = palette.accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(label, color = palette.textMuted, fontSize = 11.5.sp)
+        }
+    }
+}
+
+@Composable
+private fun ProviderConfigSection(
+    section: SettingsSection,
+    settings: AppSettings,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onTestConnection: suspend (ProviderConfig) -> ConnectionProbeResult,
+    onFetchModels: suspend (ProviderConfig) -> Result<List<String>>,
+    onToast: (String) -> Unit,
+) {
+    val palette = LocalSilkPalette.current
+    val scope = rememberCoroutineScope()
+    var presetId by remember(settings.provider.presetId) { mutableStateOf(settings.provider.presetId) }
+    var protocol by remember(settings.provider.protocol) { mutableStateOf(settings.provider.protocol) }
+    var baseUrl by remember(settings.provider.baseUrl) { mutableStateOf(settings.provider.baseUrl) }
+    var customPath by remember(settings.provider.customPath) { mutableStateOf(settings.provider.customPath) }
+    var customHeaders by remember(settings.provider.customHeaders) { mutableStateOf(settings.provider.customHeaders) }
+    var apiKey by remember(settings.provider.apiKey) { mutableStateOf(settings.provider.apiKey) }
+    var model by remember(settings.provider.model) { mutableStateOf(settings.provider.model) }
+    var temperature by remember(settings.provider.temperature) { mutableFloatStateOf(settings.provider.temperature) }
+    var channelNameDraft by remember { mutableStateOf("") }
+    var revealKey by remember { mutableStateOf(false) }
+    var probeStatus by remember { mutableStateOf<String?>(null) }
+    var isProbing by remember { mutableStateOf(false) }
+    var savePulse by remember { mutableIntStateOf(0) }
+
+    val activePreset = ProviderPresets.byId(presetId)
+    val modelChips = remember(activePreset, settings.discoveredModels) {
+        (settings.discoveredModels + activePreset.suggestedModels).distinct()
+    }
+
+    fun currentDraftConfig(): ProviderConfig = settings.provider.copy(
+        presetId = presetId,
+        protocol = protocol,
+        baseUrl = baseUrl.trim(),
+        customPath = customPath.trim(),
+        customHeaders = customHeaders,
+        apiKey = apiKey.trim(),
+        model = model.trim().ifBlank { activePreset.defaultModel },
+        temperature = temperature,
+    )
+
+    // Saved relay/provider channel switcher
+    if (settings.savedChannels.isNotEmpty()) {
+        SettingsSectionCard(title = "已保存的中转站 / 渠道（点击一键切换）") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (ch in settings.savedChannels) {
+                    Surface(
+                        onClick = {
+                            presetId = ch.config.presetId
+                            protocol = ch.config.protocol
+                            baseUrl = ch.config.baseUrl
+                            customPath = ch.config.customPath
+                            customHeaders = ch.config.customHeaders
+                            apiKey = ch.config.apiKey
+                            model = ch.config.model
+                            onUpdateSettings { it.copy(provider = ch.config) }
+                            onToast("已切换渠道：${ch.name}")
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = palette.canvas,
+                        border = BorderStroke(1.dp, palette.settingsCardBorder),
+                        modifier = Modifier.fillMaxWidth().moPressScale(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(ch.name, color = palette.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${ch.config.protocol.displayName} · ${ch.config.model}",
+                                    color = palette.textMuted,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    onUpdateSettings { prev ->
+                                        prev.copy(savedChannels = prev.savedChannels.filterNot { it.id == ch.id })
+                                    }
+                                    onToast("已删除渠道 ${ch.name}")
+                                },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除渠道", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    SettingsSectionCard(title = "引擎与中转站模板") {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (preset in ProviderPresets.all) {
+                val selected = preset.id == presetId
+                Surface(
+                    onClick = {
+                        presetId = preset.id
+                        protocol = preset.protocol
+                        baseUrl = preset.defaultBaseUrl
+                        customPath = preset.defaultPath
+                        model = preset.defaultModel
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (selected) palette.settingsNavActiveBg else palette.settingsChipBg,
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) palette.accent.copy(alpha = 0.7f) else palette.settingsCardBorder,
+                    ),
+                    modifier = Modifier.moPressScale(),
+                ) {
+                    Text(
+                        text = preset.name,
+                        color = if (selected) palette.textPrimary else palette.textSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    SettingsSectionCard(
+        title = when (section) {
+            SettingsSection.ACCOUNT -> "接口密钥与渠道鉴权"
+            SettingsSection.CONNECTIONS -> "中转站地址、自定义路径与测速"
+            else -> "协议、模型与推理参数"
+        },
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (proto in ProviderProtocol.entries) {
+                val chosen = proto == protocol
+                Surface(
+                    onClick = { protocol = proto },
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (chosen) palette.settingsNavActiveBg else palette.settingsChipBg,
+                    modifier = Modifier.moPressScale(),
+                ) {
+                    Text(
+                        text = proto.displayName,
+                        color = if (chosen) palette.settingsNavActiveIcon else palette.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        SilkOutlinedInput(
+            value = baseUrl,
+            onValueChange = { baseUrl = it },
+            label = "接口地址（支持任意中转站与本机网关）",
+            placeholder = "https://你的中转站/v1 或 http://127.0.0.1:8787/v1",
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        SilkOutlinedInput(
+            value = apiKey,
+            onValueChange = { apiKey = it },
+            label = "接口密钥（API Key / 网关令牌）",
+            placeholder = "sk-...（本机免密网关可留空）",
+            isPassword = !revealKey,
+            trailing = {
+                IconButton(onClick = { revealKey = !revealKey }) {
+                    Icon(
+                        imageVector = if (revealKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = "显示或隐藏密钥",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            },
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        SilkOutlinedInput(
+            value = model,
+            onValueChange = { model = it },
+            label = "模型名称（可直接填写任意中转模型）",
+            placeholder = activePreset.defaultModel,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (suggested in modelChips.take(18)) {
+                val chosen = suggested == model
+                Surface(
+                    onClick = { model = suggested },
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (chosen) palette.settingsNavActiveBg else palette.settingsChipBg,
+                ) {
+                    Text(
+                        text = suggested,
+                        color = if (chosen) palette.settingsNavActiveIcon else palette.textSecondary,
+                        fontSize = 11.5.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    if (!isProbing) {
+                        isProbing = true
+                        scope.launch {
+                            val res = onTestConnection(currentDraftConfig())
+                            probeStatus = res.message
+                            isProbing = false
+                            onToast(res.message)
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(9.dp),
+                border = BorderStroke(1.dp, palette.settingsCardBorder),
+                modifier = Modifier.weight(1f).moPressScale(),
+            ) {
+                Icon(Icons.Rounded.NetworkCheck, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (isProbing) "测速中…" else "测试连通性", color = palette.textPrimary, fontSize = 12.5.sp)
+            }
+            OutlinedButton(
+                onClick = {
+                    if (!isProbing) {
+                        isProbing = true
+                        scope.launch {
+                            val r = onFetchModels(currentDraftConfig())
+                            isProbing = false
+                            r.onSuccess { list ->
+                                probeStatus = "成功拉取 ${list.size} 个远程模型，点击上方标签即可选用"
+                                onToast("已拉取 ${list.size} 个可用模型")
+                            }.onFailure { err ->
+                                probeStatus = err.message ?: "拉取失败"
+                                onToast(err.message ?: "拉取模型失败")
+                            }
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(9.dp),
+                border = BorderStroke(1.dp, palette.settingsCardBorder),
+                modifier = Modifier.weight(1f).moPressScale(),
+            ) {
+                Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("拉取模型列表", color = palette.textPrimary, fontSize = 12.5.sp)
+            }
+        }
+
+        if (probeStatus != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(probeStatus.orEmpty(), color = palette.accent, fontSize = 12.sp)
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        SilkOutlinedInput(
+            value = customPath,
+            onValueChange = { customPath = it },
+            label = "自定义接口路径（留空则自动匹配协议）",
+            placeholder = "/chat/completions 或 /responses 或 /messages",
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        SilkOutlinedInput(
+            value = customHeaders,
+            onValueChange = { customHeaders = it },
+            label = "自定义请求头（每行一条，格式 键: 值）",
+            placeholder = "X-Title: SilkAgent",
+            singleLine = false,
+            minLines = 2,
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("采样温度", color = palette.textSecondary, fontSize = 12.5.sp)
+            Text(
+                text = String.format(Locale.US, "%.2f", temperature),
+                color = palette.textPrimary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
             )
+        }
+        Slider(
+            value = temperature,
+            onValueChange = { temperature = it },
+            valueRange = 0f..1.5f,
+            colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent),
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(modifier = Modifier.weight(1f)) {
+                SilkOutlinedInput(
+                    value = channelNameDraft,
+                    onValueChange = { channelNameDraft = it },
+                    label = "渠道备注名（可选）",
+                    placeholder = "例如：我的反重力 / 中转主力",
+                )
+            }
+            OutlinedButton(
+                onClick = {
+                    val cfg = currentDraftConfig()
+                    val label = channelNameDraft.trim().ifBlank { "${activePreset.name} · ${cfg.model}" }
+                    onUpdateSettings { prev ->
+                        prev.copy(
+                            provider = cfg,
+                            savedChannels = prev.savedChannels + SavedChannelProfile(
+                                id = "ch_${UUID.randomUUID().toString().take(8)}",
+                                name = label,
+                                config = cfg,
+                            ),
+                        )
+                    }
+                    channelNameDraft = ""
+                    onToast("已存为常用渠道：$label")
+                },
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, palette.settingsCardBorder),
+                modifier = Modifier.height(52.dp).moPressScale(),
+            ) {
+                Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("存为渠道", color = palette.textPrimary, fontSize = 12.5.sp)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Button(
+            onClick = {
+                savePulse++
+                val cfg = currentDraftConfig()
+                onUpdateSettings { it.copy(provider = cfg) }
+                onToast("已保存并立即生效")
+            },
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+            modifier = Modifier
+                .fillMaxWidth()
+                .moRingPulse(savePulse, palette.success, 10.dp)
+                .moPressScale(),
+        ) {
+            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("保存配置并立即生效", fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -1363,8 +1950,8 @@ private fun AppearanceSection(
     }
 
     SettingsSectionCard(
-        title = "界面动效（MO 弹簧物理引擎）",
-        subtitle = "进场弹、退场干脆（snap 420/30 · pop 520/26 · soft 320/36 · bounce 0.4）",
+        title = "界面动效（120Hz 原生弹簧引擎）",
+        subtitle = "进场微弹、退场干脆；可随时关闭或跟随系统无障碍设置",
     ) {
         SegmentedOptionRow(
             options = MotionMode.entries,
@@ -1379,16 +1966,20 @@ private fun AppearanceSection(
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            for (preset in SilkMotion.SpringPreset.entries) {
+            val presetLabels = listOf(
+                SilkMotion.SpringPreset.SNAP to "干脆",
+                SilkMotion.SpringPreset.POP to "轻弹",
+                SilkMotion.SpringPreset.SOFT to "柔浮",
+            )
+            for ((preset, cnName) in presetLabels) {
                 val dur = SilkMotion.curve(preset).durationMs
                 Surface(
                     onClick = {
                         previewPreset = preset
                         previewTick++
                         previewRing++
-                        onToast("试玩 ${preset.name} 弹簧 (${dur}ms)")
+                        onToast("试玩「$cnName」弹簧 (${dur}ms)")
                     },
                     shape = RoundedCornerShape(10.dp),
                     color = if (previewPreset == preset) palette.settingsNavActiveBg else palette.settingsChipBg,
@@ -1402,31 +1993,22 @@ private fun AppearanceSection(
                         modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text(
-                            text = preset.name,
-                            color = palette.textPrimary,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "${dur}ms",
-                            color = palette.textMuted,
-                            fontSize = 11.sp,
-                        )
+                        Text(cnName, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("${dur}ms", color = palette.textMuted, fontSize = 11.sp)
                     }
                 }
             }
         }
     }
 
-    SettingsSectionCard(title = "浮层磨砂玻璃（Android 12+ 硬件加速）") {
+    SettingsSectionCard(title = "弹窗磨砂虚化（硬件加速）") {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "仅对弹窗背景施加 RenderEffect 模糊，主对话滚动零开销",
+                text = "仅在打开设置弹窗时对背景施加虚化，主对话滚动全程零负担",
                 color = palette.textSecondary,
                 fontSize = 12.5.sp,
                 modifier = Modifier.weight(1f).padding(end = 12.dp),
@@ -1434,180 +2016,8 @@ private fun AppearanceSection(
             Switch(
                 checked = settings.enableFrostedGlass,
                 onCheckedChange = { onUpdateSettings { prev -> prev.copy(enableFrostedGlass = it) } },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = palette.accent,
-                ),
+                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = palette.accent),
             )
-        }
-    }
-}
-
-@Composable
-private fun ProviderConfigSection(
-    section: SettingsSection,
-    settings: AppSettings,
-    onSaveProvider: (ProviderConfig) -> Unit,
-) {
-    val palette = LocalSilkPalette.current
-    var presetId by remember(settings.provider.presetId) { mutableStateOf(settings.provider.presetId) }
-    var protocol by remember(settings.provider.protocol) { mutableStateOf(settings.provider.protocol) }
-    var baseUrl by remember(settings.provider.baseUrl) { mutableStateOf(settings.provider.baseUrl) }
-    var apiKey by remember(settings.provider.apiKey) { mutableStateOf(settings.provider.apiKey) }
-    var model by remember(settings.provider.model) { mutableStateOf(settings.provider.model) }
-    var temperature by remember(settings.provider.temperature) { mutableFloatStateOf(settings.provider.temperature) }
-    var revealKey by remember { mutableStateOf(false) }
-    var savePulse by remember { mutableIntStateOf(0) }
-
-    val activePreset = ProviderPresets.byId(presetId)
-
-    SettingsSectionCard(title = "服务商预设") {
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (preset in ProviderPresets.all) {
-                val selected = preset.id == presetId
-                Surface(
-                    onClick = {
-                        presetId = preset.id
-                        protocol = preset.protocol
-                        baseUrl = preset.defaultBaseUrl
-                        model = preset.defaultModel
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (selected) palette.settingsNavActiveBg else palette.settingsChipBg,
-                    border = BorderStroke(
-                        1.dp,
-                        if (selected) palette.accent.copy(alpha = 0.7f) else palette.settingsCardBorder,
-                    ),
-                    modifier = Modifier.moPressScale(),
-                ) {
-                    Text(
-                        text = preset.name,
-                        color = if (selected) palette.textPrimary else palette.textSecondary,
-                        fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
-                    )
-                }
-            }
-        }
-    }
-
-    SettingsSectionCard(
-        title = when (section) {
-            SettingsSection.ACCOUNT -> "API 凭证"
-            SettingsSection.CONNECTIONS -> "接口与协议端点"
-            else -> "模型与推理参数"
-        },
-    ) {
-        SegmentedOptionRow(
-            options = ProviderProtocol.entries,
-            selected = protocol,
-            labelOf = { it.displayName },
-            onSelect = { protocol = it },
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-        SilkOutlinedInput(
-            value = baseUrl,
-            onValueChange = { baseUrl = it },
-            label = "Base URL",
-            placeholder = "https://api.deepseek.com/v1",
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        SilkOutlinedInput(
-            value = apiKey,
-            onValueChange = { apiKey = it },
-            label = "API Key",
-            placeholder = "sk-... (本地引擎可留空)",
-            isPassword = !revealKey,
-            trailing = {
-                IconButton(onClick = { revealKey = !revealKey }) {
-                    Icon(
-                        imageVector = if (revealKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                        contentDescription = null,
-                        tint = palette.textSecondary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            },
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        SilkOutlinedInput(
-            value = model,
-            onValueChange = { model = it },
-            label = "当前模型 ID",
-            placeholder = activePreset.defaultModel,
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            for (suggested in activePreset.suggestedModels) {
-                val chosen = suggested == model
-                Surface(
-                    onClick = { model = suggested },
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (chosen) palette.settingsNavActiveBg else palette.settingsChipBg,
-                ) {
-                    Text(
-                        text = suggested,
-                        color = if (chosen) palette.settingsNavActiveIcon else palette.textSecondary,
-                        fontSize = 11.5.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(14.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("采样温度 Temperature", color = palette.textSecondary, fontSize = 12.5.sp)
-            Text(
-                text = String.format(Locale.US, "%.2f", temperature),
-                color = palette.textPrimary,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-        Slider(
-            value = temperature,
-            onValueChange = { temperature = it },
-            valueRange = 0f..1.5f,
-            colors = SliderDefaults.colors(
-                thumbColor = palette.accent,
-                activeTrackColor = palette.accent,
-            ),
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Button(
-            onClick = {
-                savePulse++
-                onSaveProvider(
-                    settings.provider.copy(
-                        presetId = presetId,
-                        protocol = protocol,
-                        baseUrl = baseUrl.trim(),
-                        apiKey = apiKey.trim(),
-                        model = model.trim().ifBlank { activePreset.defaultModel },
-                        temperature = temperature,
-                    )
-                )
-            },
-            shape = RoundedCornerShape(10.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-            modifier = Modifier
-                .fillMaxWidth()
-                .moRingPulse(savePulse, palette.success, 10.dp)
-                .moPressScale(),
-        ) {
-            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("保存并立即生效", fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -1622,12 +2032,12 @@ private fun GeneralSection(
     var prompt by remember(settings.provider.systemPrompt) { mutableStateOf(settings.provider.systemPrompt) }
     val windowOptions = listOf(32_000, 64_000, 128_000, 200_000)
 
-    SettingsSectionCard(title = "全局系统提示词 System Prompt") {
+    SettingsSectionCard(title = "全局系统提示词") {
         SilkOutlinedInput(
             value = prompt,
             onValueChange = { prompt = it },
-            label = "System Prompt",
-            placeholder = "定义助手角色与输出风格…",
+            label = "系统提示词",
+            placeholder = "定义助手角色与中文回答风格…",
             singleLine = false,
             minLines = 3,
         )
@@ -1645,7 +2055,7 @@ private fun GeneralSection(
         }
     }
 
-    SettingsSectionCard(title = "上下文窗口上限（用于遥测条计算）") {
+    SettingsSectionCard(title = "上下文窗口上限（用于底部进度估算）") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (win in windowOptions) {
                 val active = settings.contextWindowTokens == win
@@ -1676,7 +2086,7 @@ private fun TeamSection(
     onOpenNewBot: () -> Unit,
 ) {
     val palette = LocalSilkPalette.current
-    SettingsSectionCard(title = "已配置的 Bot（点击一键切换模型与人设）") {
+    SettingsSectionCard(title = "智能体预设（点击一键切换模型与系统提示词）") {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             for (bot in settings.bots) {
                 val active = bot.id == settings.activeBotId
@@ -1697,37 +2107,15 @@ private fun TeamSection(
                     ) {
                         BotAvatarBadge(bot = bot, badgeSize = 36.dp)
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = bot.name,
-                                    color = palette.textPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                if (active) {
-                                    BentoPillChip("当前使用")
-                                }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(bot.name, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                if (active) BentoPillChip("当前使用")
                             }
-                            Text(
-                                text = bot.model,
-                                color = palette.textSecondary,
-                                fontSize = 12.sp,
-                            )
+                            Text(bot.model, color = palette.textSecondary, fontSize = 12.sp)
                         }
                         if (settings.bots.size > 1) {
-                            IconButton(
-                                onClick = { onDeleteBot(bot.id) },
-                                modifier = Modifier.size(30.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = "删除",
-                                    tint = palette.textMuted,
-                                    modifier = Modifier.size(16.dp),
-                                )
+                            IconButton(onClick = { onDeleteBot(bot.id) }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = palette.textMuted, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -1741,7 +2129,7 @@ private fun TeamSection(
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("新建 Bot 预设", color = palette.textPrimary)
+                Text("新建智能体预设", color = palette.textPrimary)
             }
         }
     }
@@ -1753,19 +2141,7 @@ private fun ToolsSection(
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
 ) {
     val palette = LocalSilkPalette.current
-    val capabilities = remember {
-        listOf(
-            "SSE 双协议流式解析" to "OpenAI Compatible & Anthropic 原生支持",
-            "思考链时间线" to "实时计时 + 可折叠推理区块",
-            "原生 Markdown 渲染" to "零 WebView，120Hz 零掉帧代码块与列表",
-            "任务看板 (/task)" to "浮空清单 + 独立任务管理视图",
-            "轨迹追踪" to "每轮耗时、tok/s 与工具调用审计",
-            "上下文导出" to "一键导出整段 Markdown 对话",
-            "MO 物理弹簧引擎" to "120Hz Choreographer 原生弹簧曲线",
-        )
-    }
-
-    SettingsSectionCard(title = "Agent 执行权限模式") {
+    SettingsSectionCard(title = "智能体执行权限策略") {
         SegmentedOptionRow(
             options = AgentPermissionMode.entries,
             selected = settings.permissionMode,
@@ -1774,24 +2150,18 @@ private fun ToolsSection(
         )
     }
 
-    SettingsSectionCard(title = "内置 7 项原生能力") {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            for ((name, desc) in capabilities) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(name, color = palette.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                        Text(desc, color = palette.textMuted, fontSize = 12.sp)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(palette.success),
-                    )
+    SettingsSectionCard(title = "快捷斜杠指令一览") {
+        val cmds = listOf(
+            "/new" to "快速清空并开启全新会话",
+            "/task 内容" to "添加待办到任务看板（需启用任务看板插件）",
+            "/shell 命令" to "经 Root / Shizuku / 普通终端运行命令并返回结果",
+            "/mem 事实" to "写入本地长期记忆库，后续对话自动生效",
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((cmd, desc) in cmds) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(cmd, color = palette.accent, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace)
+                    Text(desc, color = palette.textSecondary, fontSize = 12.sp)
                 }
             }
         }
@@ -1799,28 +2169,29 @@ private fun ToolsSection(
 }
 
 @Composable
-private fun PluginsAndEngineSection(
-    isEngine: Boolean,
+private fun EngineQuickConnectSection(
     settings: AppSettings,
-    onApplyLocalPreset: (baseUrl: String, model: String) -> Unit,
+    onApplyPreset: (presetId: String, protocol: ProviderProtocol, baseUrl: String, path: String, model: String) -> Unit,
 ) {
     val palette = LocalSilkPalette.current
     val presets = remember {
         listOf(
-            Triple("Ollama 本地推理", "http://127.0.0.1:11434/v1", "qwen2.5:14b"),
-            Triple("LM Studio / vLLM", "http://127.0.0.1:1234/v1", "deepseek-r1:14b"),
-            Triple("本机 DSH / OpenAI 兼容网关", "http://127.0.0.1:8080/v1", "deepseek-chat"),
+            EngineQuickItem("反重力 (Antigravity) 本机网关", "antigravity", ProviderProtocol.ANTIGRAVITY_GATEWAY, "http://127.0.0.1:8787/v1", "", "gemini-2.5-pro"),
+            EngineQuickItem("Codex 官方 / Responses 接口", "codex", ProviderProtocol.OPENAI_RESPONSES, "https://api.openai.com/v1", "/responses", "gpt-5-codex"),
+            EngineQuickItem("通用 OpenAI 中转站", "relay", ProviderProtocol.OPENAI_COMPATIBLE, "https://api.openai.com/v1", "/chat/completions", "gpt-4o"),
+            EngineQuickItem("本机 Ollama 本地推理", "local", ProviderProtocol.OPENAI_COMPATIBLE, "http://127.0.0.1:11434/v1", "", "qwen2.5:14b"),
+            EngineQuickItem("本机 DSH / LM Studio 网关", "local", ProviderProtocol.OPENAI_COMPATIBLE, "http://127.0.0.1:8080/v1", "", "deepseek-chat"),
         )
     }
 
     SettingsSectionCard(
-        title = if (isEngine) "本地引擎快速接入预设" else "插件与 MCP 扩展架构",
-        subtitle = if (isEngine) "已内置 Android 明文 127.0.0.1 放行策略，一键直连本地大模型服务" else "原生零 WebView 扩展层，支持标准 OpenAI Tool-Call 轨迹可视化",
+        title = "第三方引擎一键模板",
+        subtitle = "点选后自动填充协议与默认地址，随后可在「模型与协议」填入中转地址与密钥",
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            for ((title, url, model) in presets) {
+            for (item in presets) {
                 Surface(
-                    onClick = { onApplyLocalPreset(url, model) },
+                    onClick = { onApplyPreset(item.presetId, item.protocol, item.url, item.path, item.model) },
                     shape = RoundedCornerShape(11.dp),
                     color = palette.canvas,
                     border = BorderStroke(1.dp, palette.settingsCardBorder),
@@ -1832,15 +2203,15 @@ private fun PluginsAndEngineSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(title, color = palette.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                            Text("$url · $model", color = palette.textMuted, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+                            Text(item.title, color = palette.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                            Text("${item.url} · ${item.model}", color = palette.textMuted, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
                         }
                         Text("套用", color = palette.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
             Text(
-                text = "当前端点：${settings.provider.baseUrl}",
+                text = "当前地址：${settings.provider.baseUrl}",
                 color = palette.textMuted,
                 fontSize = 11.5.sp,
                 fontFamily = FontFamily.Monospace,
@@ -1849,53 +2220,41 @@ private fun PluginsAndEngineSection(
     }
 }
 
+private data class EngineQuickItem(
+    val title: String,
+    val presetId: String,
+    val protocol: ProviderProtocol,
+    val url: String,
+    val path: String,
+    val model: String,
+)
+
 @Composable
 private fun UsageSection(
     stats: SettingsOverviewStats,
     settings: AppSettings,
 ) {
     val palette = LocalSilkPalette.current
-    SettingsSectionCard(title = "本地会话与 Token 概览") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Surface(
-                shape = RoundedCornerShape(11.dp),
-                color = palette.canvas,
-                modifier = Modifier.weight(1f),
-            ) {
+    SettingsSectionCard(title = "本地会话与词元统计") {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Surface(shape = RoundedCornerShape(11.dp), color = palette.canvas, modifier = Modifier.weight(1f)) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text("当前会话估算", color = palette.textMuted, fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "${formatCompactTokens(stats.recentTokens)} tok",
-                        color = palette.textPrimary,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Text("${formatCompactTokens(stats.recentTokens)} 词元", color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 }
             }
-            Surface(
-                shape = RoundedCornerShape(11.dp),
-                color = palette.canvas,
-                modifier = Modifier.weight(1f),
-            ) {
+            Surface(shape = RoundedCornerShape(11.dp), color = palette.canvas, modifier = Modifier.weight(1f)) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text("本地会话总数", color = palette.textMuted, fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "${stats.totalSessions} 个",
-                        color = palette.textPrimary,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Text("${stats.totalSessions} 个", color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
         Text(
-            text = "上下文上限：${settings.contextWindowTokens / 1000}K tokens · 全部数据存储在本地 Room SQLite 数据库，绝不上传第三方。",
+            text = "上下文上限：${settings.contextWindowTokens / 1000}K 词元 · 所有记录仅存于本机数据库，绝不上传第三方。",
             color = palette.textMuted,
             fontSize = 12.sp,
         )
@@ -1906,44 +2265,27 @@ private fun UsageSection(
 private fun AboutSection(onToast: (String) -> Unit) {
     val palette = LocalSilkPalette.current
     val clipboard = LocalClipboardManager.current
-    SettingsSectionCard(title = "SilkAgent Native Workstation") {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+    SettingsSectionCard(title = "SilkAgent 原生微内核 AI 工作台") {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = palette.settingsNavActiveBg,
                 modifier = Modifier.size(44.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = palette.settingsNavActiveIcon,
-                        modifier = Modifier.size(24.dp),
-                    )
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.settingsNavActiveIcon, modifier = Modifier.size(24.dp))
                 }
             }
             Column {
-                Text(
-                    text = "SilkAgent v${BuildConfig.VERSION_NAME}",
-                    color = palette.textPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "Kotlin + Jetpack Compose · 120Hz 原生 AI 工作台 · MIT Open Source",
-                    color = palette.textSecondary,
-                    fontSize = 12.sp,
-                )
+                Text("SilkAgent v${BuildConfig.VERSION_NAME}", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("Kotlin + Jetpack Compose · 120Hz 微内核插件架构 · MIT 开源", color = palette.textSecondary, fontSize = 12.sp)
             }
         }
         Spacer(modifier = Modifier.height(14.dp))
         Surface(
             onClick = {
                 clipboard.setText(AnnotatedString("https://github.com/shuo67713-stack/SilkAgent"))
-                onToast("已复制 GitHub 仓库地址")
+                onToast("已复制开源仓库地址")
             },
             shape = RoundedCornerShape(10.dp),
             color = palette.canvas,
@@ -1955,20 +2297,56 @@ private fun AboutSection(onToast: (String) -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.Code, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                    Text(
-                        text = "github.com/shuo67713-stack/SilkAgent",
-                        color = palette.textPrimary,
-                        fontSize = 12.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
+                    Text("github.com/shuo67713-stack/SilkAgent", color = palette.textPrimary, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace)
                 }
                 Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(15.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun BentoMetricRow(value: String, unit: String) {
+    val palette = LocalSilkPalette.current
+    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(text = value, color = palette.textPrimary, fontSize = 23.sp, fontWeight = FontWeight.Bold, lineHeight = 26.sp)
+        Text(text = unit, color = palette.textMuted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 3.dp))
+    }
+}
+
+@Composable
+private fun BentoPillChip(label: String) {
+    val palette = LocalSilkPalette.current
+    Surface(shape = RoundedCornerShape(6.dp), color = palette.settingsChipBg) {
+        Text(text = label, color = palette.textSecondary, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+    }
+}
+
+@Composable
+private fun BotAvatarBadge(bot: AgentBotPreset, badgeSize: androidx.compose.ui.unit.Dp) {
+    val baseColor = Color(bot.avatarColorHex)
+    Box(modifier = Modifier.size(badgeSize), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val r = size.minDimension / 2f
+            val c = Offset(size.width / 2f, size.height / 2f)
+            if (bot.avatarIcon == "flower") {
+                val pr = r * 0.56f
+                drawCircle(baseColor, radius = pr, center = Offset(c.x - r * 0.25f, c.y - r * 0.12f))
+                drawCircle(baseColor, radius = pr, center = Offset(c.x + r * 0.25f, c.y - r * 0.12f))
+                drawCircle(baseColor, radius = pr, center = Offset(c.x, c.y - r * 0.34f))
+                drawCircle(baseColor, radius = pr, center = Offset(c.x, c.y + r * 0.26f))
+                drawCircle(Color(0xFF1A1A1E), radius = r * 0.1f, center = Offset(c.x - r * 0.14f, c.y + r * 0.04f))
+                drawCircle(Color(0xFF1A1A1E), radius = r * 0.1f, center = Offset(c.x + r * 0.14f, c.y + r * 0.04f))
+            } else {
+                drawCircle(baseColor, radius = r * 0.86f, center = c)
+                drawCircle(Color.White.copy(alpha = 0.88f), radius = r * 0.42f, center = Offset(c.x + r * 0.18f, c.y - r * 0.06f))
+                drawCircle(Color(0xFF1A1A2E), radius = r * 0.12f, center = Offset(c.x + r * 0.25f, c.y - r * 0.08f))
+            }
+        }
+        if (bot.isFeatured) {
+            Icon(Icons.Rounded.Star, contentDescription = null, tint = Color(0xFFFBBF24), modifier = Modifier.align(Alignment.BottomEnd).size(14.dp))
         }
     }
 }
@@ -1987,19 +2365,10 @@ private fun SettingsSectionCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
-            Text(
-                text = title,
-                color = palette.textPrimary,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Text(title, color = palette.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
             if (subtitle != null) {
                 Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = subtitle,
-                    color = palette.textMuted,
-                    fontSize = 12.sp,
-                )
+                Text(subtitle, color = palette.textMuted, fontSize = 12.sp)
             }
             Spacer(modifier = Modifier.height(14.dp))
             content()
@@ -2093,7 +2462,7 @@ private fun CreateBotDialog(
     val palette = LocalSilkPalette.current
     var name by remember { mutableStateOf("") }
     var model by remember { mutableStateOf(defaultModel) }
-    var prompt by remember { mutableStateOf("你是 SilkAgent 专属助手，简洁直接地完成任务。") }
+    var prompt by remember { mutableStateOf("你是 SilkAgent 专属智能体，简洁直接地完成任务。") }
     var useFlower by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -2101,19 +2470,12 @@ private fun CreateBotDialog(
         containerColor = palette.settingsCard,
         titleContentColor = palette.textPrimary,
         textContentColor = palette.textPrimary,
-        title = { Text("新建 Bot 预设", fontWeight = FontWeight.SemiBold) },
+        title = { Text("新建智能体预设", fontWeight = FontWeight.SemiBold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SilkOutlinedInput(value = name, onValueChange = { name = it }, label = "名称", placeholder = "例如：Architect")
-                SilkOutlinedInput(value = model, onValueChange = { model = it }, label = "模型 ID", placeholder = defaultModel)
-                SilkOutlinedInput(
-                    value = prompt,
-                    onValueChange = { prompt = it },
-                    label = "系统提示词",
-                    placeholder = "定义人设…",
-                    singleLine = false,
-                    minLines = 2,
-                )
+                SilkOutlinedInput(name, { name = it }, "名称", "例如：架构师")
+                SilkOutlinedInput(model, { model = it }, "模型名称", defaultModel)
+                SilkOutlinedInput(prompt, { prompt = it }, "系统提示词", "定义人设…", singleLine = false, minLines = 2)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Surface(
                         onClick = { useFlower = false },
@@ -2135,7 +2497,7 @@ private fun CreateBotDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    val cleanName = name.trim().ifBlank { "Bot ${System.currentTimeMillis() % 100}" }
+                    val cleanName = name.trim().ifBlank { "智能体 ${System.currentTimeMillis() % 100}" }
                     onCreate(
                         AgentBotPreset(
                             id = "bot_${UUID.randomUUID().toString().take(8)}",
@@ -2154,9 +2516,55 @@ private fun CreateBotDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消", color = palette.textSecondary)
+            TextButton(onClick = onDismiss) { Text("取消", color = palette.textSecondary) }
+        },
+    )
+}
+
+@Composable
+private fun ImportCustomPluginDialog(
+    onImport: (CustomPluginSpec) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalSilkPalette.current
+    var name by remember { mutableStateOf("") }
+    var desc by remember { mutableStateOf("") }
+    var endpoint by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.settingsCard,
+        titleContentColor = palette.textPrimary,
+        textContentColor = palette.textPrimary,
+        title = { Text("导入第三方扩展插件", fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SilkOutlinedInput(name, { name = it }, "插件名称", "例如：联网搜索 MCP / 私有工具网关")
+                SilkOutlinedInput(desc, { desc = it }, "功能说明", "简述插件提供的能力")
+                SilkOutlinedInput(endpoint, { endpoint = it }, "服务端点（可选）", "http://127.0.0.1:9000/mcp")
             }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val clean = name.trim()
+                    if (clean.isNotEmpty()) {
+                        onImport(
+                            CustomPluginSpec(
+                                id = "custom_${UUID.randomUUID().toString().take(8)}",
+                                name = clean,
+                                description = desc.trim(),
+                                endpointUrl = endpoint.trim(),
+                            )
+                        )
+                    }
+                },
+            ) {
+                Text("安装", color = palette.accent, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消", color = palette.textSecondary) }
         },
     )
 }
@@ -2171,30 +2579,23 @@ private fun ConfigJsonDialog(
     val clipboard = LocalClipboardManager.current
     val maskedKey = if (settings.provider.apiKey.length > 8) {
         settings.provider.apiKey.take(4) + "••••" + settings.provider.apiKey.takeLast(4)
-    } else if (settings.provider.apiKey.isNotBlank()) {
-        "••••"
-    } else {
-        ""
-    }
+    } else if (settings.provider.apiKey.isNotBlank()) "••••" else ""
+
     val jsonPreview = remember(settings) {
         buildString {
             appendLine("{")
-            appendLine("  \"app\": \"SilkAgent\",")
-            appendLine("  \"version\": \"${BuildConfig.VERSION_NAME}\",")
-            appendLine("  \"themeMode\": \"${settings.themeMode.name}\",")
-            appendLine("  \"motionMode\": \"${settings.motionMode.name}\",")
-            appendLine("  \"chatLayoutStyle\": \"${settings.chatLayoutStyle.name}\",")
-            appendLine("  \"frostedGlass\": ${settings.enableFrostedGlass},")
-            appendLine("  \"permissionMode\": \"${settings.permissionMode.name}\",")
-            appendLine("  \"contextWindowTokens\": ${settings.contextWindowTokens},")
-            appendLine("  \"activeBotId\": \"${settings.activeBotId}\",")
-            appendLine("  \"provider\": {")
-            appendLine("    \"presetId\": \"${settings.provider.presetId}\",")
-            appendLine("    \"protocol\": \"${settings.provider.protocol.name}\",")
-            appendLine("    \"baseUrl\": \"${settings.provider.baseUrl}\",")
-            appendLine("    \"model\": \"${settings.provider.model}\",")
-            appendLine("    \"apiKey\": \"$maskedKey\",")
-            appendLine("    \"temperature\": ${String.format(Locale.US, "%.2f", settings.provider.temperature)}")
+            appendLine("  \"应用\": \"SilkAgent\",")
+            appendLine("  \"版本\": \"${BuildConfig.VERSION_NAME}\",")
+            appendLine("  \"主题\": \"${settings.themeMode.label}\",")
+            appendLine("  \"动效\": \"${settings.motionMode.label}\",")
+            appendLine("  \"排版\": \"${settings.chatLayoutStyle.label}\",")
+            appendLine("  \"执行权限\": \"${settings.privilegeMode.label}\",")
+            appendLine("  \"已启用插件\": ${settings.enabledPlugins.joinToString(", ", "[", "]") { "\"$it\"" }},")
+            appendLine("  \"模型引擎\": {")
+            appendLine("    \"协议\": \"${settings.provider.protocol.displayName}\",")
+            appendLine("    \"接口地址\": \"${settings.provider.baseUrl}\",")
+            appendLine("    \"模型\": \"${settings.provider.model}\",")
+            appendLine("    \"密钥\": \"$maskedKey\"")
             appendLine("  }")
             append("}")
         }
@@ -2204,7 +2605,7 @@ private fun ConfigJsonDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.settingsCard,
         titleContentColor = palette.textPrimary,
-        title = { Text("silkagent.config.json", fontFamily = FontFamily.Monospace, fontSize = 15.sp) },
+        title = { Text("当前配置文件", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
         text = {
             Surface(
                 shape = RoundedCornerShape(10.dp),
@@ -2217,27 +2618,17 @@ private fun ConfigJsonDialog(
                     fontSize = 11.5.sp,
                     lineHeight = 17.sp,
                     fontFamily = FontFamily.Monospace,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(12.dp),
+                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
                 )
             }
         },
         confirmButton = {
-            TextButton(
-                onClick = {
-                    clipboard.setText(AnnotatedString(jsonPreview))
-                    onCopy()
-                },
-            ) {
-                Text("复制 JSON", color = palette.accent)
+            TextButton(onClick = { clipboard.setText(AnnotatedString(jsonPreview)); onCopy() }) {
+                Text("复制配置", color = palette.accent)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("关闭", color = palette.textSecondary)
-            }
+            TextButton(onClick = onDismiss) { Text("关闭", color = palette.textSecondary) }
         },
     )
 }

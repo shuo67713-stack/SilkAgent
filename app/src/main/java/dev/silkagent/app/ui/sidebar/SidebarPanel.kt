@@ -29,20 +29,24 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.ViewSidebar
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Insights
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Timeline
+import androidx.compose.material.icons.rounded.ViewSidebar
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -63,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.silkagent.app.core.model.ChatSession
+import dev.silkagent.app.core.model.PluginIds
 import dev.silkagent.app.core.model.ProviderPresets
 import dev.silkagent.app.core.model.WorkspaceViewTab
 import dev.silkagent.app.ui.motion.moPressScale
@@ -74,6 +79,7 @@ fun SidebarPanel(
     activeSessionId: String?,
     activeWorkspace: String,
     activeTab: WorkspaceViewTab,
+    enabledPlugins: Set<String>,
     isStreaming: Boolean,
     providerPresetId: String,
     apiKeyConfigured: Boolean,
@@ -85,6 +91,7 @@ fun SidebarPanel(
     onTogglePin: (ChatSession) -> Unit,
     onDeleteSession: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenMarketplace: () -> Unit,
     onCollapseSidebar: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -106,16 +113,39 @@ fun SidebarPanel(
 
     val providerName = remember(providerPresetId) { ProviderPresets.byId(providerPresetId).name }
 
+    // Pure neutral charcoal AlertDialog (eliminates default Material3 purple tint)
     if (showNewWorkspaceDialog) {
         AlertDialog(
             onDismissRequest = { showNewWorkspaceDialog = false },
-            title = { Text("新建工作区") },
+            containerColor = palette.settingsCard,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Text(
+                    text = "新建工作区",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
             text = {
                 OutlinedTextField(
                     value = newWorkspaceName,
                     onValueChange = { newWorkspaceName = it },
-                    label = { Text("工作区名称") },
+                    label = { Text("工作区名称", fontSize = 12.sp) },
+                    placeholder = { Text("例如：研发项目 / 日常助手", color = palette.textMuted, fontSize = 13.sp) },
                     singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = palette.accent,
+                        unfocusedBorderColor = palette.settingsCardBorder,
+                        focusedContainerColor = palette.canvas,
+                        unfocusedContainerColor = palette.canvas,
+                        focusedTextColor = palette.textPrimary,
+                        unfocusedTextColor = palette.textPrimary,
+                        focusedLabelColor = palette.accent,
+                        unfocusedLabelColor = palette.textMuted,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
@@ -129,14 +159,14 @@ fun SidebarPanel(
                         }
                         newWorkspaceName = ""
                         showNewWorkspaceDialog = false
-                    }
+                    },
                 ) {
-                    Text("创建")
+                    Text("创建", color = palette.accent, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showNewWorkspaceDialog = false }) {
-                    Text("取消")
+                    Text("取消", color = palette.textSecondary)
                 }
             },
         )
@@ -149,7 +179,7 @@ fun SidebarPanel(
             .statusBarsPadding()
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-        // Brand row matching desktop workstation chrome
+        // Brand row (100% Chinese badge)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -164,7 +194,7 @@ fun SidebarPanel(
                 Icon(
                     imageVector = Icons.Rounded.AutoAwesome,
                     contentDescription = null,
-                    tint = palette.textPrimary,
+                    tint = palette.accent,
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
@@ -175,16 +205,15 @@ fun SidebarPanel(
                     letterSpacing = (-0.3).sp,
                 )
                 Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = palette.textPrimary,
+                    shape = RoundedCornerShape(5.dp),
+                    color = palette.settingsNavActiveBg,
                 ) {
                     Text(
-                        text = "NATIVE",
-                        color = palette.sidebar,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.6.sp,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                        text = "微内核",
+                        color = palette.settingsNavActiveIcon,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
                     )
                 }
             }
@@ -194,7 +223,7 @@ fun SidebarPanel(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.ViewSidebar,
-                    contentDescription = "Collapse sidebar",
+                    contentDescription = "折叠侧边栏",
                     tint = palette.textSecondary,
                     modifier = Modifier.size(18.dp),
                 )
@@ -203,13 +232,13 @@ fun SidebarPanel(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Full-width "+ 新会话" pill button
+        // Unified neutral charcoal "+ 新会话" pill button
         Surface(
             onClick = { onNewChat(activeWorkspace) },
-            shape = RoundedCornerShape(12.dp),
-            color = palette.surfaceHover,
-            border = BorderStroke(0.5.dp, palette.glassBorder),
-            modifier = Modifier.fillMaxWidth().height(42.dp).moPressScale(),
+            shape = RoundedCornerShape(11.dp),
+            color = palette.settingsCard,
+            border = BorderStroke(1.dp, palette.settingsCardBorder),
+            modifier = Modifier.fillMaxWidth().height(40.dp).moPressScale(),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -219,14 +248,14 @@ fun SidebarPanel(
                 Icon(
                     imageVector = Icons.Rounded.AddCircleOutline,
                     contentDescription = null,
-                    tint = palette.textPrimary,
+                    tint = palette.accent,
                     modifier = Modifier.size(17.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "新会话",
+                    text = "新建会话",
                     color = palette.textPrimary,
-                    fontSize = 14.sp,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.Medium,
                 )
             }
@@ -234,18 +263,19 @@ fun SidebarPanel(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Compact workstation navigation menu
+        // Core & Plugin-driven sidebar shortcuts (Context Insight only shows if installed!)
         SidebarNavRow(
-            icon = Icons.Rounded.Extension,
-            label = "模型与引擎配置",
+            icon = Icons.Rounded.Storefront,
+            label = "插件市场",
+            badge = "${enabledPlugins.size}",
             selected = false,
-            onClick = onOpenSettings,
+            onClick = onOpenMarketplace,
         )
         SidebarNavRow(
-            icon = Icons.Rounded.CheckCircleOutline,
-            label = "任务看板",
-            selected = activeTab == WorkspaceViewTab.TASKS,
-            onClick = { onSelectTab(WorkspaceViewTab.TASKS) },
+            icon = Icons.Rounded.Extension,
+            label = "模型与引擎",
+            selected = false,
+            onClick = onOpenSettings,
         )
         SidebarNavRow(
             icon = Icons.Rounded.Timeline,
@@ -253,18 +283,47 @@ fun SidebarPanel(
             selected = activeTab == WorkspaceViewTab.TRAJECTORY,
             onClick = { onSelectTab(WorkspaceViewTab.TRAJECTORY) },
         )
-        SidebarNavRow(
-            icon = Icons.Rounded.Insights,
-            label = "上下文洞察",
-            selected = activeTab == WorkspaceViewTab.CONTEXT,
-            onClick = { onSelectTab(WorkspaceViewTab.CONTEXT) },
-        )
-        SidebarNavRow(
-            icon = Icons.Rounded.Schedule,
-            label = "新建工作区",
-            selected = false,
-            onClick = { showNewWorkspaceDialog = true },
-        )
+
+        if (enabledPlugins.contains(PluginIds.KANBAN)) {
+            SidebarNavRow(
+                icon = Icons.Rounded.CheckCircleOutline,
+                label = "任务看板",
+                selected = activeTab == WorkspaceViewTab.TASKS,
+                onClick = { onSelectTab(WorkspaceViewTab.TASKS) },
+            )
+        }
+        if (enabledPlugins.contains(PluginIds.CONTEXT_INSIGHT)) {
+            SidebarNavRow(
+                icon = Icons.Rounded.Insights,
+                label = "上下文洞察",
+                selected = activeTab == WorkspaceViewTab.CONTEXT,
+                onClick = { onSelectTab(WorkspaceViewTab.CONTEXT) },
+            )
+        }
+        if (enabledPlugins.contains(PluginIds.SSH_WORKSPACE)) {
+            SidebarNavRow(
+                icon = Icons.Rounded.Dns,
+                label = "SSH 远程工作区",
+                selected = activeTab == WorkspaceViewTab.SSH,
+                onClick = { onSelectTab(WorkspaceViewTab.SSH) },
+            )
+        }
+        if (enabledPlugins.contains(PluginIds.PRIVILEGE_SHELL)) {
+            SidebarNavRow(
+                icon = Icons.Rounded.Terminal,
+                label = "特权终端",
+                selected = activeTab == WorkspaceViewTab.TERMINAL,
+                onClick = { onSelectTab(WorkspaceViewTab.TERMINAL) },
+            )
+        }
+        if (enabledPlugins.contains(PluginIds.MEMORY_VAULT)) {
+            SidebarNavRow(
+                icon = Icons.Rounded.Memory,
+                label = "长期记忆",
+                selected = activeTab == WorkspaceViewTab.MEMORY,
+                onClick = { onSelectTab(WorkspaceViewTab.MEMORY) },
+            )
+        }
 
         Spacer(modifier = Modifier.height(10.dp))
         HorizontalDivider(color = palette.divider, thickness = 0.5.dp)
@@ -289,7 +348,7 @@ fun SidebarPanel(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Search,
-                        contentDescription = "Search",
+                        contentDescription = "搜索会话",
                         tint = if (showSearch || searchQuery.isNotEmpty()) palette.accent else palette.textMuted,
                         modifier = Modifier.size(16.dp),
                     )
@@ -300,7 +359,7 @@ fun SidebarPanel(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.CreateNewFolder,
-                        contentDescription = "New Workspace",
+                        contentDescription = "新建工作区",
                         tint = palette.textMuted,
                         modifier = Modifier.size(16.dp),
                     )
@@ -311,8 +370,8 @@ fun SidebarPanel(
         AnimatedVisibility(visible = showSearch || searchQuery.isNotEmpty()) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = palette.surfaceGlass,
-                border = BorderStroke(0.5.dp, palette.glassBorder),
+                color = palette.settingsCard,
+                border = BorderStroke(0.5.dp, palette.settingsCardBorder),
                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
             ) {
                 Row(
@@ -387,7 +446,7 @@ fun SidebarPanel(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
-                                contentDescription = "New session in $wsName",
+                                contentDescription = "在 $wsName 新建会话",
                                 tint = palette.textMuted,
                                 modifier = Modifier.size(15.dp),
                             )
@@ -430,21 +489,13 @@ fun SidebarPanel(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (session.pinned) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PushPin,
-                                    contentDescription = "Pinned",
-                                    tint = palette.textMuted,
-                                    modifier = Modifier.size(13.dp).padding(end = 2.dp),
-                                )
-                            }
                             IconButton(
                                 onClick = { onTogglePin(session) },
                                 modifier = Modifier.size(24.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.PushPin,
-                                    contentDescription = "Toggle pin",
+                                    contentDescription = "置顶会话",
                                     tint = if (session.pinned) palette.accent else palette.textMuted.copy(alpha = 0.45f),
                                     modifier = Modifier.size(13.dp),
                                 )
@@ -455,7 +506,7 @@ fun SidebarPanel(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = "Delete",
+                                    contentDescription = "删除会话",
                                     tint = palette.textMuted.copy(alpha = 0.55f),
                                     modifier = Modifier.size(14.dp),
                                 )
@@ -487,7 +538,7 @@ fun SidebarPanel(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (apiKeyConfigured) "已配置 $providerName" else "配置 $providerName API",
+                    text = if (apiKeyConfigured) "已接入 $providerName" else "配置 $providerName 密钥",
                     color = palette.textPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
@@ -509,6 +560,7 @@ fun SidebarPanel(
 private fun SidebarNavRow(
     icon: ImageVector,
     label: String,
+    badge: String? = null,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -517,25 +569,43 @@ private fun SidebarNavRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(9.dp))
-            .background(if (selected) palette.surfaceHover else palette.sidebar.copy(alpha = 0f))
+            .background(if (selected) palette.settingsNavActiveBg else palette.sidebar.copy(alpha = 0f))
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (selected) palette.textPrimary else palette.textSecondary,
-            modifier = Modifier.size(17.dp),
-        )
-        Text(
-            text = label,
-            color = if (selected) palette.textPrimary else palette.textSecondary,
-            fontSize = 13.5.sp,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) palette.settingsNavActiveIcon else palette.textSecondary,
+                modifier = Modifier.size(17.dp),
+            )
+            Text(
+                text = label,
+                color = if (selected) palette.textPrimary else palette.textSecondary,
+                fontSize = 13.5.sp,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (badge != null) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = palette.settingsChipBg,
+            ) {
+                Text(
+                    text = badge,
+                    color = palette.textMuted,
+                    fontSize = 10.5.sp,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                )
+            }
+        }
     }
 }

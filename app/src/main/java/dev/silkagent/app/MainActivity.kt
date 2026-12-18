@@ -12,6 +12,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -65,9 +67,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.silkagent.app.core.model.AppSettings
 import dev.silkagent.app.core.model.ChatSession
+import dev.silkagent.app.core.model.PluginIds
+import dev.silkagent.app.core.model.ProviderConfig
 import dev.silkagent.app.core.model.ProviderPresets
 import dev.silkagent.app.core.model.SessionTaskItem
+import dev.silkagent.app.core.model.SshHostConfig
 import dev.silkagent.app.core.model.WorkspaceViewTab
+import dev.silkagent.app.core.transport.ConnectionProbeResult
 import dev.silkagent.app.ui.chat.ChatUiState
 import dev.silkagent.app.ui.chat.ChatViewModel
 import dev.silkagent.app.ui.chat.FloatingTaskDock
@@ -79,10 +85,14 @@ import dev.silkagent.app.ui.motion.SilkMotion
 import dev.silkagent.app.ui.motion.moPressScale
 import dev.silkagent.app.ui.settings.SettingsOverlay
 import dev.silkagent.app.ui.settings.SettingsOverviewStats
+import dev.silkagent.app.ui.settings.SettingsSection
 import dev.silkagent.app.ui.sidebar.SidebarPanel
 import dev.silkagent.app.ui.theme.LocalSilkPalette
 import dev.silkagent.app.ui.theme.SilkTheme
 import dev.silkagent.app.ui.workspace.ContextInsightView
+import dev.silkagent.app.ui.workspace.MemoryVaultView
+import dev.silkagent.app.ui.workspace.PrivilegeTerminalView
+import dev.silkagent.app.ui.workspace.SshWorkspaceView
 import dev.silkagent.app.ui.workspace.TaskBoardView
 import dev.silkagent.app.ui.workspace.TrajectoryView
 import kotlinx.coroutines.delay
@@ -97,7 +107,13 @@ class MainActivity : ComponentActivity() {
         val app = application as SilkAgentApp
         setContent {
             val vm: ChatViewModel = viewModel(
-                factory = ChatViewModel.factory(app.repository, app.settingsStore, app.transport)
+                factory = ChatViewModel.factory(
+                    kernel = app.kernel,
+                    repository = app.repository,
+                    settingsStore = app.settingsStore,
+                    transport = app.transport,
+                    privilegeBridge = app.privilegeBridge,
+                )
             )
             val state by vm.uiState.collectAsStateWithLifecycle()
 
@@ -106,6 +122,7 @@ class MainActivity : ComponentActivity() {
                     SilkAgentRoot(
                         state = state,
                         onSend = vm::sendMessage,
+                        onRegenerateLast = vm::regenerateLastReply,
                         onStop = vm::stopGeneration,
                         onNewChat = vm::createNewSession,
                         onSelectSession = vm::selectSession,
@@ -120,6 +137,15 @@ class MainActivity : ComponentActivity() {
                         onQuickSelectModel = vm::selectQuickModel,
                         onDismissBanner = vm::dismissBanner,
                         onUpdateSettings = vm::updateSettings,
+                        onTestConnection = vm::probeProviderConnection,
+                        onFetchModels = vm::fetchProviderModels,
+                        onRefreshPrivilege = vm::refreshPrivilegeStatus,
+                        onRequestShizuku = vm::requestShizukuPermission,
+                        onRefreshDevice = vm::collectDeviceSnapshot,
+                        onRunTerminal = vm::runTerminalCommand,
+                        onRunSsh = vm::runSshCommand,
+                        onAddMemory = vm::addMemoryNote,
+                        onDeleteMemory = vm::deleteMemoryNote,
                     )
                 }
             }
@@ -142,6 +168,7 @@ class MainActivity : ComponentActivity() {
 private fun SilkAgentRoot(
     state: ChatUiState,
     onSend: (String) -> Unit,
+    onRegenerateLast: () -> Unit,
     onStop: () -> Unit,
     onNewChat: (String) -> Unit,
     onSelectSession: (String) -> Unit,
@@ -156,15 +183,30 @@ private fun SilkAgentRoot(
     onQuickSelectModel: (String) -> Unit,
     onDismissBanner: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onTestConnection: suspend (ProviderConfig) -> ConnectionProbeResult,
+    onFetchModels: suspend (ProviderConfig) -> Result<List<String>>,
+    onRefreshPrivilege: () -> Unit,
+    onRequestShizuku: () -> Boolean,
+    onRefreshDevice: () -> Unit,
+    onRunTerminal: (String) -> Unit,
+    onRunSsh: (SshHostConfig, String) -> Unit,
+    onAddMemory: (String, String) -> Unit,
+    onDeleteMemory: (String) -> Unit,
 ) {
     val palette = LocalSilkPalette.current
     val motionEnabled = LocalSilkMotionEnabled.current
     var showSettings by remember { mutableStateOf(false) }
+    var settingsTargetSection by remember { mutableStateOf(SettingsSection.OVERVIEW) }
     var desktopSidebarOpen by remember { mutableStateOf(true) }
     var toastText by remember { mutableStateOf<String?>(null) }
     var toastSeq by remember { mutableIntStateOf(0) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+
+    fun openSettingsAt(section: SettingsSection) {
+        settingsTargetSection = section
+        showSettings = true
+    }
 
     fun showToast(msg: String) {
         toastText = msg
@@ -195,12 +237,21 @@ private fun SilkAgentRoot(
         label = "settingsBackdropBlur",
     )
 
-    val overviewStats = remember(state.sessions.size, state.tasks, state.telemetry.estimatedTokens, apiConfigured) {
+    val overviewStats = remember(
+        state.sessions.size,
+        state.tasks,
+        state.telemetry.estimatedTokens,
+        apiConfigured,
+        state.kernelMetrics,
+        state.privilegeStatus,
+    ) {
         SettingsOverviewStats(
             totalSessions = state.sessions.size,
             activeTasksCount = state.tasks.count { !it.done },
             recentTokens = state.telemetry.estimatedTokens,
             isConnected = apiConfigured,
+            kernelMetrics = state.kernelMetrics,
+            privilegeStatus = state.privilegeStatus,
         )
     }
 
@@ -225,6 +276,7 @@ private fun SilkAgentRoot(
                                 activeSessionId = state.activeSessionId,
                                 activeWorkspace = state.activeWorkspace,
                                 activeTab = state.activeTab,
+                                enabledPlugins = state.settings.enabledPlugins,
                                 isStreaming = state.isStreaming,
                                 providerPresetId = state.settings.provider.presetId,
                                 apiKeyConfigured = apiConfigured,
@@ -235,7 +287,8 @@ private fun SilkAgentRoot(
                                 onSelectTab = onSelectTab,
                                 onTogglePin = onTogglePin,
                                 onDeleteSession = onDeleteSession,
-                                onOpenSettings = { showSettings = true },
+                                onOpenSettings = { openSettingsAt(SettingsSection.OVERVIEW) },
+                                onOpenMarketplace = { openSettingsAt(SettingsSection.MARKETPLACE) },
                                 onCollapseSidebar = { desktopSidebarOpen = false },
                                 modifier = Modifier.width(276.dp),
                             )
@@ -252,8 +305,10 @@ private fun SilkAgentRoot(
                         onToggleMenu = { desktopSidebarOpen = !desktopSidebarOpen },
                         onNewChat = { onNewChat(state.activeWorkspace) },
                         onSelectTab = onSelectTab,
-                        onOpenSettings = { showSettings = true },
+                        onOpenSettings = { openSettingsAt(SettingsSection.OVERVIEW) },
+                        onOpenMarketplace = { openSettingsAt(SettingsSection.MARKETPLACE) },
                         onSend = onSend,
+                        onRegenerateLast = onRegenerateLast,
                         onStop = onStop,
                         onAddTask = onAddTask,
                         onToggleTask = onToggleTask,
@@ -261,6 +316,16 @@ private fun SilkAgentRoot(
                         onCyclePermission = onCyclePermission,
                         onQuickSelectModel = onQuickSelectModel,
                         onDismissBanner = onDismissBanner,
+                        onUpdateSettings = onUpdateSettings,
+                        onRefreshDevice = onRefreshDevice,
+                        onRequestShizuku = {
+                            val ok = onRequestShizuku()
+                            showToast(if (ok) "已调起 Shizuku 授权弹窗" else "未检测到运行中的 Shizuku 服务")
+                        },
+                        onRunTerminal = onRunTerminal,
+                        onRunSsh = onRunSsh,
+                        onAddMemory = onAddMemory,
+                        onDeleteMemory = onDeleteMemory,
                         onToast = ::showToast,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
@@ -279,6 +344,7 @@ private fun SilkAgentRoot(
                                 activeSessionId = state.activeSessionId,
                                 activeWorkspace = state.activeWorkspace,
                                 activeTab = state.activeTab,
+                                enabledPlugins = state.settings.enabledPlugins,
                                 isStreaming = state.isStreaming,
                                 providerPresetId = state.settings.provider.presetId,
                                 apiKeyConfigured = apiConfigured,
@@ -300,7 +366,11 @@ private fun SilkAgentRoot(
                                 onDeleteSession = onDeleteSession,
                                 onOpenSettings = {
                                     scope.launch { drawerState.close() }
-                                    showSettings = true
+                                    openSettingsAt(SettingsSection.OVERVIEW)
+                                },
+                                onOpenMarketplace = {
+                                    scope.launch { drawerState.close() }
+                                    openSettingsAt(SettingsSection.MARKETPLACE)
                                 },
                                 onCollapseSidebar = { scope.launch { drawerState.close() } },
                                 modifier = Modifier.fillMaxWidth(),
@@ -317,8 +387,10 @@ private fun SilkAgentRoot(
                         onToggleMenu = { scope.launch { drawerState.open() } },
                         onNewChat = { onNewChat(state.activeWorkspace) },
                         onSelectTab = onSelectTab,
-                        onOpenSettings = { showSettings = true },
+                        onOpenSettings = { openSettingsAt(SettingsSection.OVERVIEW) },
+                        onOpenMarketplace = { openSettingsAt(SettingsSection.MARKETPLACE) },
                         onSend = onSend,
+                        onRegenerateLast = onRegenerateLast,
                         onStop = onStop,
                         onAddTask = onAddTask,
                         onToggleTask = onToggleTask,
@@ -326,6 +398,16 @@ private fun SilkAgentRoot(
                         onCyclePermission = onCyclePermission,
                         onQuickSelectModel = onQuickSelectModel,
                         onDismissBanner = onDismissBanner,
+                        onUpdateSettings = onUpdateSettings,
+                        onRefreshDevice = onRefreshDevice,
+                        onRequestShizuku = {
+                            val ok = onRequestShizuku()
+                            showToast(if (ok) "已调起 Shizuku 授权弹窗" else "未检测到运行中的 Shizuku 服务")
+                        },
+                        onRunTerminal = onRunTerminal,
+                        onRunSsh = onRunSsh,
+                        onAddMemory = onAddMemory,
+                        onDeleteMemory = onDeleteMemory,
                         onToast = ::showToast,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -333,17 +415,20 @@ private fun SilkAgentRoot(
             }
         }
 
-        // Settings center with exact MO wide/narrow enter/exit choreography
         SettingsOverlay(
             visible = showSettings,
+            initialSection = settingsTargetSection,
             settings = state.settings,
             stats = overviewStats,
             onUpdateSettings = onUpdateSettings,
+            onTestConnection = onTestConnection,
+            onFetchModels = onFetchModels,
+            onRefreshPrivilege = onRefreshPrivilege,
+            onRequestShizuku = onRequestShizuku,
             onToast = ::showToast,
             onDismiss = { showSettings = false },
         )
 
-        // Floating MO POP-spring Toast
         AnimatedVisibility(
             visible = toastText != null,
             enter = SilkMotion.toastEnter(motionEnabled),
@@ -382,7 +467,9 @@ private fun ChatWorkspacePane(
     onNewChat: () -> Unit,
     onSelectTab: (WorkspaceViewTab) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenMarketplace: () -> Unit,
     onSend: (String) -> Unit,
+    onRegenerateLast: () -> Unit,
     onStop: () -> Unit,
     onAddTask: (String) -> Unit,
     onToggleTask: (SessionTaskItem) -> Unit,
@@ -390,6 +477,13 @@ private fun ChatWorkspacePane(
     onCyclePermission: () -> Unit,
     onQuickSelectModel: (String) -> Unit,
     onDismissBanner: () -> Unit,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onRefreshDevice: () -> Unit,
+    onRequestShizuku: () -> Unit,
+    onRunTerminal: (String) -> Unit,
+    onRunSsh: (SshHostConfig, String) -> Unit,
+    onAddMemory: (String, String) -> Unit,
+    onDeleteMemory: (String) -> Unit,
     onToast: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -407,7 +501,7 @@ private fun ChatWorkspacePane(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        // Row 1: Workstation Title + Inline Mode / Status Pills + Quick Actions
+        // Row 1: Title + Permission + Active Provider Pill + Quick Actions
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -421,10 +515,7 @@ private fun ChatWorkspacePane(
                 modifier = Modifier.weight(1f),
             ) {
                 if (showMenuButton) {
-                    IconButton(
-                        onClick = onToggleMenu,
-                        modifier = Modifier.size(32.dp),
-                    ) {
+                    IconButton(onClick = onToggleMenu, modifier = Modifier.size(32.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.Menu,
                             contentDescription = "打开侧边栏",
@@ -456,8 +547,8 @@ private fun ChatWorkspacePane(
                     Surface(
                         onClick = onOpenSettings,
                         shape = RoundedCornerShape(999.dp),
-                        color = palette.surfaceHover,
-                        border = BorderStroke(0.5.dp, palette.glassBorder),
+                        color = palette.settingsCard,
+                        border = BorderStroke(0.5.dp, palette.settingsCardBorder),
                         modifier = Modifier.moPressScale(),
                     ) {
                         Row(
@@ -487,7 +578,7 @@ private fun ChatWorkspacePane(
                 IconButton(onClick = onNewChat, modifier = Modifier.size(32.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
-                        contentDescription = "新会话",
+                        contentDescription = "新建会话",
                         tint = palette.textSecondary,
                         modifier = Modifier.size(20.dp),
                     )
@@ -495,7 +586,7 @@ private fun ChatWorkspacePane(
                 IconButton(onClick = onOpenSettings, modifier = Modifier.size(32.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
-                        contentDescription = "设置",
+                        contentDescription = "打开设置",
                         tint = palette.textSecondary,
                         modifier = Modifier.size(18.dp),
                     )
@@ -503,15 +594,16 @@ private fun ChatWorkspacePane(
             }
         }
 
-        // Row 2: View Tab Strip ("对话 | 轨迹 | 上下文 | 任务") with cobalt bottom bar
+        // Row 2: Microkernel Dynamic Tab Strip (Core tabs + currently installed plugin tabs only!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp),
             horizontalArrangement = Arrangement.spacedBy(22.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            for (tab in WorkspaceViewTab.entries) {
+            for (tab in state.visibleTabs) {
                 val active = state.activeTab == tab
                 val barWidth by animateDpAsState(
                     targetValue = if (active) 28.dp else 0.dp,
@@ -575,7 +667,6 @@ private fun ChatWorkspacePane(
             }
         }
 
-        // Directional MO soft-spring pane transitions across workspace tabs
         AnimatedContent(
             targetState = state.activeTab,
             transitionSpec = {
@@ -596,23 +687,27 @@ private fun ChatWorkspacePane(
                             chatLayoutStyle = state.settings.chatLayoutStyle,
                             showMinimapRail = isWide,
                             onStarterClick = onSend,
+                            onRegenerateLast = onRegenerateLast,
                             onToast = onToast,
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                         )
 
-                        FloatingTaskDock(
-                            tasks = state.tasks,
-                            onToggleTask = onToggleTask,
-                            onOpenTasksTab = {
-                                prevTabOrdinal = state.activeTab.ordinal
-                                onSelectTab(WorkspaceViewTab.TASKS)
-                            },
-                        )
+                        if (state.settings.enabledPlugins.contains(PluginIds.KANBAN)) {
+                            FloatingTaskDock(
+                                tasks = state.tasks,
+                                onToggleTask = onToggleTask,
+                                onOpenTasksTab = {
+                                    prevTabOrdinal = state.activeTab.ordinal
+                                    onSelectTab(WorkspaceViewTab.TASKS)
+                                },
+                            )
+                        }
 
                         SilkComposer(
                             isStreaming = state.isStreaming,
                             modelBadge = state.settings.provider.model,
                             presetId = state.settings.provider.presetId,
+                            discoveredModels = state.settings.discoveredModels,
                             permissionMode = state.settings.permissionMode,
                             telemetry = state.telemetry,
                             onSend = onSend,
@@ -620,9 +715,14 @@ private fun ChatWorkspacePane(
                             onCyclePermission = onCyclePermission,
                             onQuickSelectModel = onQuickSelectModel,
                             onOpenSettings = onOpenSettings,
+                            onOpenMarketplace = onOpenMarketplace,
                             onOpenTasks = {
                                 prevTabOrdinal = state.activeTab.ordinal
-                                onSelectTab(WorkspaceViewTab.TASKS)
+                                if (state.settings.enabledPlugins.contains(PluginIds.KANBAN)) {
+                                    onSelectTab(WorkspaceViewTab.TASKS)
+                                } else {
+                                    onOpenMarketplace()
+                                }
                             },
                         )
                     }
@@ -641,6 +741,7 @@ private fun ChatWorkspacePane(
                         systemPrompt = state.settings.provider.systemPrompt,
                         telemetry = state.telemetry,
                         contextWindow = state.settings.contextWindowTokens,
+                        onToast = onToast,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -651,6 +752,50 @@ private fun ChatWorkspacePane(
                         onAddTask = onAddTask,
                         onToggleTask = onToggleTask,
                         onDeleteTask = onDeleteTask,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                WorkspaceViewTab.SSH -> {
+                    SshWorkspaceView(
+                        hosts = state.settings.sshHosts,
+                        logs = state.sshLogs,
+                        onSaveHost = { host ->
+                            onUpdateSettings { prev -> prev.copy(sshHosts = prev.sshHosts + host) }
+                            onToast("已保存 SSH 主机：${host.label}")
+                        },
+                        onDeleteHost = { id ->
+                            onUpdateSettings { prev -> prev.copy(sshHosts = prev.sshHosts.filterNot { it.id == id }) }
+                            onToast("已移除 SSH 主机")
+                        },
+                        onRunCommand = onRunSsh,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                WorkspaceViewTab.TERMINAL -> {
+                    PrivilegeTerminalView(
+                        privilegeStatus = state.privilegeStatus,
+                        snapshot = state.deviceSnapshot,
+                        logs = state.terminalLogs,
+                        onRefreshDevice = onRefreshDevice,
+                        onRequestShizuku = onRequestShizuku,
+                        onRunCommand = onRunTerminal,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                WorkspaceViewTab.MEMORY -> {
+                    MemoryVaultView(
+                        memories = state.settings.memories,
+                        onAddMemory = { title, content ->
+                            onAddMemory(title, content)
+                            onToast("已写入本地长期记忆")
+                        },
+                        onDeleteMemory = { id ->
+                            onDeleteMemory(id)
+                            onToast("已移除记忆条目")
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
