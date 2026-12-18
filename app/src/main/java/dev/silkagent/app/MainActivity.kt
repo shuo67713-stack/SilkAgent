@@ -3,6 +3,7 @@ package dev.silkagent.app
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -11,11 +12,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,19 +43,15 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,7 +64,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,6 +92,7 @@ import dev.silkagent.app.ui.chat.FloatingTaskDock
 import dev.silkagent.app.ui.chat.SilkChatList
 import dev.silkagent.app.ui.chat.SilkComposer
 import dev.silkagent.app.ui.chat.ToolApprovalDock
+import dev.silkagent.app.ui.market.PluginMarketCallbacks
 import dev.silkagent.app.ui.motion.LocalSilkMotionEnabled
 import dev.silkagent.app.ui.motion.ProvideSilkMotion
 import dev.silkagent.app.ui.motion.SilkMotion
@@ -126,14 +128,34 @@ class MainActivity : ComponentActivity() {
                     transport = app.transport,
                     privilegeBridge = app.privilegeBridge,
                     toolBus = app.toolBus,
+                    pluginEngine = app.pluginEngine,
                 )
             )
             val state by vm.uiState.collectAsStateWithLifecycle()
+            val marketCallbacks = remember(vm) {
+                PluginMarketCallbacks(
+                    onLoadCatalog = vm::loadMarketCatalog,
+                    onInstallCommunity = vm::installCommunityPlugin,
+                    onInstallDirectInput = vm::installPluginFromDirectInput,
+                    onUninstallCustom = vm::uninstallCustomPlugin,
+                    onBridgeInstallDsh = vm::bridgeInstallToLocalDsh,
+                    onAiSearch = vm::aiSearchMarket,
+                    onAiRecommend = vm::aiRecommendMarket,
+                    onExportBackup = vm::exportMarketBackup,
+                    onImportBackup = vm::importMarketBackup,
+                    onRunDiagnostics = vm::runMarketDiagnostics,
+                )
+            }
 
-            SilkTheme(themeMode = state.settings.themeMode) {
+            SilkTheme(
+                themeMode = state.settings.themeMode,
+                activeThemeId = state.settings.activeThemeId,
+                customThemes = state.settings.customThemes,
+            ) {
                 ProvideSilkMotion(mode = state.settings.motionMode) {
                     SilkAgentRoot(
                         state = state,
+                        marketCallbacks = marketCallbacks,
                         onSend = vm::sendMessage,
                         onRegenerateLast = vm::regenerateLastReply,
                         onStop = vm::stopGeneration,
@@ -185,6 +207,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SilkAgentRoot(
     state: ChatUiState,
+    marketCallbacks: PluginMarketCallbacks,
     onSend: (String) -> Unit,
     onRegenerateLast: () -> Unit,
     onStop: () -> Unit,
@@ -222,11 +245,11 @@ private fun SilkAgentRoot(
     var showSettings by remember { mutableStateOf(false) }
     var settingsTargetSection by remember { mutableStateOf(SettingsSection.OVERVIEW) }
     var desktopSidebarOpen by remember { mutableStateOf(true) }
+    var mobileDrawerOpen by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameDraft by remember { mutableStateOf("") }
     var toastText by remember { mutableStateOf<String?>(null) }
     var toastSeq by remember { mutableIntStateOf(0) }
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
 
     fun openSettingsAt(section: SettingsSection) {
@@ -451,60 +474,32 @@ private fun SilkAgentRoot(
                     )
                 }
             } else {
-                ModalNavigationDrawer(
-                    drawerState = drawerState,
-                    scrimColor = palette.scrim,
-                    drawerContent = {
-                        ModalDrawerSheet(
-                            drawerContainerColor = Color.Transparent,
-                            modifier = Modifier.width(292.dp),
-                        ) {
-                            SidebarPanel(
-                                sessions = state.sessions,
-                                activeSessionId = state.activeSessionId,
-                                activeWorkspace = state.activeWorkspace,
-                                activeTab = state.activeTab,
-                                enabledPlugins = state.settings.enabledPlugins,
-                                isStreaming = state.isStreaming,
-                                providerPresetId = state.settings.provider.presetId,
-                                apiKeyConfigured = apiConfigured,
-                                searchQuery = state.searchQuery,
-                                onSearchChange = onSearchChange,
-                                onNewChat = { ws ->
-                                    onNewChat(ws)
-                                    scope.launch { drawerState.close() }
-                                },
-                                onSelectSession = { id ->
-                                    onSelectSession(id)
-                                    scope.launch { drawerState.close() }
-                                },
-                                onSelectTab = { tab ->
-                                    onSelectTab(tab)
-                                    scope.launch { drawerState.close() }
-                                },
-                                onTogglePin = onTogglePin,
-                                onDeleteSession = onDeleteSession,
-                                onOpenSettings = {
-                                    scope.launch { drawerState.close() }
-                                    openSettingsAt(SettingsSection.OVERVIEW)
-                                },
-                                onOpenMarketplace = {
-                                    scope.launch { drawerState.close() }
-                                    openSettingsAt(SettingsSection.MARKETPLACE)
-                                },
-                                onCollapseSidebar = { scope.launch { drawerState.close() } },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    },
-                ) {
+                // Phone layout: silky 120Hz spring drawer with smooth horizontal gradient scrim fade & subtle depth!
+                BackHandler(enabled = mobileDrawerOpen && !showSettings) {
+                    mobileDrawerOpen = false
+                }
+                val drawerBlur by animateDpAsState(
+                    targetValue = if (mobileDrawerOpen && canHardwareBlur) 6.dp else 0.dp,
+                    animationSpec = tween(
+                        durationMillis = if (motionEnabled) SilkMotion.scaledMs(200) else 1,
+                        easing = SilkMotion.SheetInEasing,
+                    ),
+                    label = "mobileDrawerBlur",
+                )
+                val workspaceScale by animateFloatAsState(
+                    targetValue = if (mobileDrawerOpen && motionEnabled) 0.975f else 1f,
+                    animationSpec = SilkMotion.springTween(SilkMotion.SpringPreset.SOFT),
+                    label = "mobileWorkspaceScale",
+                )
+
+                Box(modifier = Modifier.fillMaxSize()) {
                     ChatWorkspacePane(
                         title = activeTitle,
                         state = state,
                         isWide = false,
                         showMenuButton = true,
                         apiConfigured = apiConfigured,
-                        onToggleMenu = { scope.launch { drawerState.open() } },
+                        onToggleMenu = { mobileDrawerOpen = true },
                         onRenameClick = renameClickAction,
                         onNewChat = { onNewChat(state.activeWorkspace) },
                         onSelectTab = onSelectTab,
@@ -535,8 +530,104 @@ private fun SilkAgentRoot(
                         onAddMemory = onAddMemory,
                         onDeleteMemory = onDeleteMemory,
                         onToast = ::showToast,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = workspaceScale
+                                scaleY = workspaceScale
+                            }
+                            .then(if (drawerBlur > 0.dp) Modifier.blur(drawerBlur) else Modifier),
                     )
+
+                    // Smooth fading gradient scrim backdrop
+                    AnimatedVisibility(
+                        visible = mobileDrawerOpen,
+                        enter = SilkMotion.settingsBackdropEnter(motionEnabled),
+                        exit = SilkMotion.settingsBackdropExit(motionEnabled),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        colorStops = arrayOf(
+                                            0.0f to Color.Black.copy(alpha = 0.62f),
+                                            0.62f to Color.Black.copy(alpha = 0.44f),
+                                            1.0f to Color.Black.copy(alpha = 0.18f),
+                                        )
+                                    )
+                                )
+                                .clickable(
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    onClick = { mobileDrawerOpen = false },
+                                ),
+                        )
+                    }
+
+                    // Spring-animated drawer sheet with soft right-edge gradient shadow
+                    AnimatedVisibility(
+                        visible = mobileDrawerOpen,
+                        enter = SilkMotion.drawerEnter(motionEnabled),
+                        exit = SilkMotion.drawerExit(motionEnabled),
+                        modifier = Modifier.align(Alignment.CenterStart),
+                    ) {
+                        Row(modifier = Modifier.fillMaxHeight()) {
+                            Surface(
+                                color = palette.sidebar,
+                                shadowElevation = 18.dp,
+                                modifier = Modifier.width(292.dp).fillMaxHeight(),
+                            ) {
+                                SidebarPanel(
+                                    sessions = state.sessions,
+                                    activeSessionId = state.activeSessionId,
+                                    activeWorkspace = state.activeWorkspace,
+                                    activeTab = state.activeTab,
+                                    enabledPlugins = state.settings.enabledPlugins,
+                                    isStreaming = state.isStreaming,
+                                    providerPresetId = state.settings.provider.presetId,
+                                    apiKeyConfigured = apiConfigured,
+                                    searchQuery = state.searchQuery,
+                                    onSearchChange = onSearchChange,
+                                    onNewChat = { ws ->
+                                        onNewChat(ws)
+                                        mobileDrawerOpen = false
+                                    },
+                                    onSelectSession = { id ->
+                                        onSelectSession(id)
+                                        mobileDrawerOpen = false
+                                    },
+                                    onSelectTab = { tab ->
+                                        onSelectTab(tab)
+                                        mobileDrawerOpen = false
+                                    },
+                                    onTogglePin = onTogglePin,
+                                    onDeleteSession = onDeleteSession,
+                                    onOpenSettings = {
+                                        mobileDrawerOpen = false
+                                        openSettingsAt(SettingsSection.OVERVIEW)
+                                    },
+                                    onOpenMarketplace = {
+                                        mobileDrawerOpen = false
+                                        openSettingsAt(SettingsSection.MARKETPLACE)
+                                    },
+                                    onCollapseSidebar = { mobileDrawerOpen = false },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            // Right edge soft feather gradient
+                            Box(
+                                modifier = Modifier
+                                    .width(18.dp)
+                                    .fillMaxHeight()
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            colors = listOf(Color.Black.copy(alpha = 0.28f), Color.Transparent)
+                                        )
+                                    ),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -546,6 +637,8 @@ private fun SilkAgentRoot(
             initialSection = settingsTargetSection,
             settings = state.settings,
             stats = overviewStats,
+            marketCatalog = state.marketCatalog,
+            marketCallbacks = marketCallbacks,
             onUpdateSettings = onUpdateSettings,
             onTestConnection = onTestConnection,
             onFetchModels = onFetchModels,

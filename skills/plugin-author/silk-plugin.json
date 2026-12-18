@@ -1,0 +1,12 @@
+{
+  "id": "shuo67713-stack/silk-plugin-author",
+  "name": "插件与主题创作技能包 (Plugin Author)",
+  "description": "让 AI 现场为你编写 SilkAgent / DSH 兼容的 SKILL.md 技能包、HTTP/CLI 工具清单以及自定义配色主题 JSON。",
+  "version": "1.0.0",
+  "author": "SilkAgent Official",
+  "category": "dev",
+  "kind": "skill",
+  "slashCommand": "/mkplugin",
+  "capabilities": ["prompt"],
+  "skillPrompt": "当用户希望制作 SilkAgent 技能包、工具插件或主题皮肤时，直接输出符合 SilkPluginEngine 标准的 JSON 或 SKILL.md：\n1. 技能/工具清单（silk-plugin.json）字段：id, name, description, version, author, category, kind(skill/http/cli/theme), endpointUrl(可用 {{input}} 占位), httpMethod(GET/POST), shellCommandTemplate(可用 {{input}} 占位), slashCommand, skillPrompt, capabilities。\n2. 主题皮肤 JSON 字段：id, name, author, description, isDark, canvasHex, sidebarHex, surfaceHex, cardHex, borderHex, accentHex, textPrimaryHex, textSecondaryHex（使用 ARGB 十进制或给出标准 CSS :root 变量让引擎自动编译）。\n3. 告知用户可将文件托管到 GitHub，再通过「插件市场 -> GitHub 直装」一键安装分享。"
+}

@@ -17,10 +17,13 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -140,6 +143,29 @@ class KernelToolBus(
             )
         }
 
+        // Dynamically mount installed community/custom HTTP & CLI tools!
+        for (custom in settings.customPlugins) {
+            if (!enabled.contains(custom.id)) continue
+            val hasHttp = custom.endpointUrl.isNotBlank()
+            val hasShell = custom.shellCommandTemplate.isNotBlank()
+            if (!hasHttp && !hasShell) continue
+            val toolName = pluginToolName(custom.id, isCli = hasShell)
+            list += KernelToolSpec(
+                name = toolName,
+                description = "[扩展插件 ${custom.name}] ${custom.description}".take(240),
+                parametersJson = buildJsonObject {
+                    put("type", "object")
+                    put("properties", buildJsonObject {
+                        put("input", buildJsonObject {
+                            put("type", "string")
+                            put("description", "传给插件的参数或查询内容")
+                        })
+                    })
+                },
+                isPrivileged = hasShell,
+            )
+        }
+
         return list
     }
 
@@ -162,7 +188,7 @@ class KernelToolBus(
     }
 
     fun requiresUserApproval(toolName: String, mode: AgentPermissionMode): Boolean {
-        val privileged = toolName == "shell_exec"
+        val privileged = toolName == "shell_exec" || toolName.startsWith("plugin_cli_")
         return when (mode) {
             AgentPermissionMode.FULL -> false
             AgentPermissionMode.CREATOR -> privileged
@@ -222,8 +248,66 @@ class KernelToolBus(
                 }
             }
 
-            else -> "未注册的内核工具：$name"
+            else -> {
+                val matchedCustom = settings.customPlugins.firstOrNull {
+                    settings.enabledPlugins.contains(it.id) &&
+                        pluginToolName(it.id, isCli = it.shellCommandTemplate.isNotBlank()) == name
+                }
+                if (matchedCustom != null) {
+                    val inputVal = argsObj?.get("input")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    executeCustomPluginTool(matchedCustom, inputVal, settings)
+                } else {
+                    "未注册的工具：$name"
+                }
+            }
         }
+    }
+
+    private suspend fun executeCustomPluginTool(
+        plugin: dev.silkagent.app.core.model.CustomPluginSpec,
+        input: String,
+        settings: AppSettings,
+    ): String {
+        if (plugin.shellCommandTemplate.isNotBlank()) {
+            val safeInput = input.replace("\"", "\\\"").replace("`", "")
+            val cmd = plugin.shellCommandTemplate.replace("{{input}}", safeInput)
+            val res = privilegeBridge.executeCommand(cmd, settings.privilegeMode)
+            return "[插件 ${plugin.name} · ${res.usedChannel} · exit=${res.exitCode}]\n${res.output.take(4000)}"
+        }
+        if (plugin.endpointUrl.isNotBlank()) {
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    val encoded = URLEncoder.encode(input, "UTF-8")
+                    val resolvedUrl = if (plugin.endpointUrl.contains("{{input}}")) {
+                        plugin.endpointUrl.replace("{{input}}", encoded)
+                    } else if (plugin.httpMethod.equals("GET", ignoreCase = true) && input.isNotBlank()) {
+                        val sep = if (plugin.endpointUrl.contains("?")) "&" else "?"
+                        "${plugin.endpointUrl}${sep}q=$encoded"
+                    } else {
+                        plugin.endpointUrl
+                    }
+                    val reqBuilder = Request.Builder()
+                        .url(resolvedUrl)
+                        .header("User-Agent", "SilkAgent/0.6 (Android)")
+                    if (plugin.httpMethod.equals("POST", ignoreCase = true)) {
+                        val payload = buildJsonObject { put("input", input) }.toString()
+                        reqBuilder.post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    } else {
+                        reqBuilder.get()
+                    }
+                    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                        val body = resp.body?.string()?.take(5000).orEmpty()
+                        if (!resp.isSuccessful) "HTTP ${resp.code}: $body" else body.ifBlank { "调用成功（空响应）" }
+                    }
+                }.getOrElse { t -> "插件请求异常：${t.message ?: t.javaClass.simpleName}" }
+            }
+        }
+        return "插件 ${plugin.name} 未声明可执行端点"
+    }
+
+    fun pluginToolName(pluginId: String, isCli: Boolean = false): String {
+        val clean = pluginId.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9_]"), "_").take(42)
+        return if (isCli) "plugin_cli_$clean" else "plugin_http_$clean"
     }
 
     suspend fun fetchReadableWebPage(rawUrl: String): String = withContext(Dispatchers.IO) {

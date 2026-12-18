@@ -338,7 +338,7 @@ private fun EmptyHeroView(
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "120Hz 原生微内核工作台 · 当前模型 $modelName",
+            text = "120Hz 原生 AI 工作台 · 当前模型 $modelName",
             color = palette.textSecondary,
             fontSize = 13.sp,
         )
@@ -547,7 +547,7 @@ private fun ChatMessageRow(
                     )
                     if (message.tokensPerSec > 0f) {
                         Text(
-                            text = "${String.format(Locale.US, "%.0f", message.tokensPerSec)} 词/秒",
+                            text = "${String.format(Locale.US, "%.0f", message.tokensPerSec)} Token/s",
                             color = palette.textMuted,
                             fontSize = 11.sp,
                         )
@@ -937,7 +937,7 @@ fun SilkComposer(
     val slashMode by remember {
         derivedStateOf {
             val s = textFieldState.text.toString()
-            s.startsWith("/") && !s.contains(" ") && s.length <= 10
+            s.startsWith("/") && !s.contains(" ") && s.length <= 16
         }
     }
     var showModelMenu by remember { mutableStateOf(false) }
@@ -948,6 +948,7 @@ fun SilkComposer(
     }
     val slashCommands = remember {
         listOf(
+            "/find-plugin " to "AI 检索 16,000+ 社区插件与主题",
             "/task " to "添加任务到看板",
             "/shell " to "执行 Root/Shizuku 终端命令",
             "/fetch " to "读取并总结网页正文",
@@ -1306,7 +1307,7 @@ fun SilkComposer(
                     modifier = Modifier.size(13.dp),
                 )
                 val speedPart = if (telemetry.tokensPerSec > 0f) {
-                    " · ${String.format(Locale.US, "%.0f", telemetry.tokensPerSec)} 词/秒"
+                    " · ${String.format(Locale.US, "%.0f", telemetry.tokensPerSec)} Token/s"
                 } else ""
                 Text(
                     text = "${telemetry.turns} 轮 ${telemetry.steps} 步$speedPart",
@@ -1326,7 +1327,7 @@ fun SilkComposer(
                     modifier = Modifier.size(13.dp),
                 )
                 Text(
-                    text = "${formatTokenCount(telemetry.estimatedTokens)} 词元",
+                    text = "${formatTokenCount(telemetry.estimatedTokens)} Token",
                     color = palette.textMuted,
                     fontSize = 11.5.sp,
                 )

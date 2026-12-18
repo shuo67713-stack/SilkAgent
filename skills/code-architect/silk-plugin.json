@@ -1,0 +1,12 @@
+{
+  "id": "shuo67713-stack/silk-code-architect",
+  "name": "全栈代码工程技能包 (Code Architect)",
+  "description": "面向 Kotlin / Compose / Python / TypeScript 工程任务的架构设计、最小 Diff 修改、边界排查与单元测试规范。",
+  "version": "1.0.0",
+  "author": "SilkAgent Official",
+  "category": "dev",
+  "kind": "skill",
+  "slashCommand": "/arch",
+  "capabilities": ["prompt"],
+  "skillPrompt": "协助用户编写、重构或审查代码时请遵循以下工程标准：\n1. 最小改动原则：只修改与当前目标直接相关的模块，保持既有代码风格与命名一致。\n2. 并发与边界检查：重点核查空值、协程取消、主线程阻塞、路径穿越、资源关闭与网络超时。\n3. 移动端 120Hz 意识：Compose / UI 代码避免在高频重组路径分配重对象或同步 IO。\n4. 可测试交付：为纯逻辑核心补充 JUnit / pytest 等单测用例，给出清晰的验证步骤。"
+}

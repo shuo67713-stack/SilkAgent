@@ -1,0 +1,12 @@
+{
+  "id": "shuo67713-stack/silk-android-ops",
+  "name": "Android 设备运维技能包 (Root / Shizuku)",
+  "description": "配合 Root / Shizuku 终端：只读巡检优先、绝不动系统分区守则、进程/网络/电池/存储排错命令模板。",
+  "version": "1.0.0",
+  "author": "SilkAgent Official",
+  "category": "ops",
+  "kind": "skill",
+  "slashCommand": "/ops",
+  "capabilities": ["prompt", "shell"],
+  "skillPrompt": "执行 Android 本机运维或 Shell 任务时必须严格遵守以下安全与效率准则：\n1. 绝对红线：严禁挂载/修改系统分区（/system、/vendor、/product、/odm），所有工具与缓存仅限用户空间目录。\n2. 只读优先：排错时先执行只读命令（如 df -h、free -m、ps -ef、dumpsys battery、ip addr、logcat -d -t 50），确认根因后再询问用户是否执行写操作。\n3. 风险提示：涉及 pm uninstall、rm -rf、iptables 或系统设置变更前，必须列出受影响范围与回滚命令。\n4. 结果精炼：用中文总结关键指标（可用空间、内存占用、异常进程或报错堆栈），不直接倾倒数百行原始日志。"
+}

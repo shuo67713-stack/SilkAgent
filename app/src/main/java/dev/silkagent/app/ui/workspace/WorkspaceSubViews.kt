@@ -164,7 +164,7 @@ fun TrajectoryView(
                             }
                             if (msg.tokensPerSec > 0f) {
                                 Text(
-                                    "${String.format(Locale.US, "%.1f", msg.tokensPerSec)} 词/秒",
+                                    "${String.format(Locale.US, "%.1f", msg.tokensPerSec)} Token/s",
                                     color = palette.textMuted,
                                     fontSize = 11.5.sp,
                                 )
@@ -251,7 +251,7 @@ fun ContextInsightView(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "${telemetry.estimatedTokens} / $contextWindow 词元 (${telemetry.contextUsagePercent}%)",
+                            text = "${telemetry.estimatedTokens} / $contextWindow Token (${telemetry.contextUsagePercent}%)",
                             color = palette.accent,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,

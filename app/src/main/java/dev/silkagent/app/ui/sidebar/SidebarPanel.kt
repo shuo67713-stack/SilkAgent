@@ -209,7 +209,7 @@ fun SidebarPanel(
                     color = palette.settingsNavActiveBg,
                 ) {
                     Text(
-                        text = "微内核",
+                        text = "120Hz",
                         color = palette.settingsNavActiveIcon,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,

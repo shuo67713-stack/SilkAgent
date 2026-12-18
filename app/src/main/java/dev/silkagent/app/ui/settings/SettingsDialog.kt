@@ -117,8 +117,7 @@ import androidx.compose.ui.unit.sp
 import dev.silkagent.app.BuildConfig
 import dev.silkagent.app.core.kernel.KernelMetrics
 import dev.silkagent.app.core.kernel.LocalPortService
-import dev.silkagent.app.core.kernel.PluginCategory
-import dev.silkagent.app.core.kernel.SilkPluginCatalog
+import dev.silkagent.app.core.market.MarketCatalogState
 import dev.silkagent.app.core.model.AgentBotPreset
 import dev.silkagent.app.core.model.AgentPermissionMode
 import dev.silkagent.app.core.model.AppSettings
@@ -133,6 +132,8 @@ import dev.silkagent.app.core.model.SavedChannelProfile
 import dev.silkagent.app.core.model.ThemeMode
 import dev.silkagent.app.core.privilege.PrivilegeStatus
 import dev.silkagent.app.core.transport.ConnectionProbeResult
+import dev.silkagent.app.ui.market.PluginMarketCallbacks
+import dev.silkagent.app.ui.market.PluginMarketHub
 import dev.silkagent.app.ui.motion.LocalSilkMotionEnabled
 import dev.silkagent.app.ui.motion.SilkMotion
 import dev.silkagent.app.ui.motion.moPressScale
@@ -140,6 +141,7 @@ import dev.silkagent.app.ui.motion.moRingPulse
 import dev.silkagent.app.ui.motion.moRiseIn
 import dev.silkagent.app.ui.motion.moTickBounce
 import dev.silkagent.app.ui.theme.LocalSilkPalette
+import dev.silkagent.app.ui.theme.SilkThemeCatalog
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
@@ -158,10 +160,10 @@ enum class SettingsSection(
     TEAM("智能体团队", Icons.Rounded.Groups, "main", "团队 智能体 助手 人设"),
     CONNECTIONS("连接与测速", Icons.Rounded.Link, "main", "连接 中转站 测速 网关"),
     TOOLS("工具与策略", Icons.Rounded.Widgets, "main", "工具 权限 能力"),
-    MARKETPLACE("插件市场", Icons.Rounded.Storefront, "main", "插件 市场 上下文 任务 ssh 终端 记忆 反重力 codex"),
-    USAGE("用量统计", Icons.Rounded.Speed, "main", "用量 词元 统计"),
-    KERNEL_PRIVILEGE("内核与权限", Icons.Rounded.Security, "engine", "微内核 调度 root shizuku 权限"),
-    ENGINE_PRESETS("引擎快速接入", Icons.Rounded.Terminal, "engine", "引擎 反重力 codex 本地 ollama dsh"),
+    MARKETPLACE("插件市场", Icons.Rounded.Storefront, "main", "插件 市场 主题 社区 dsh 技能 工具 备份"),
+    USAGE("用量统计", Icons.Rounded.Speed, "main", "用量 token 统计"),
+    KERNEL_PRIVILEGE("系统与权限", Icons.Rounded.Security, "engine", "权限 调度 root shizuku 终端"),
+    ENGINE_PRESETS("引擎快速接入", Icons.Rounded.Terminal, "engine", "引擎 反重力 codex 本地 ollama dsh 中转"),
     AGENT_PRESETS("智能体预设", Icons.Rounded.Hub, "engine", "预设 工作流"),
     ABOUT("关于 SilkAgent", Icons.Rounded.Info, "footer", "关于 版本 开源"),
 }
@@ -182,6 +184,8 @@ fun SettingsOverlay(
     initialSection: SettingsSection = SettingsSection.OVERVIEW,
     settings: AppSettings,
     stats: SettingsOverviewStats,
+    marketCatalog: MarketCatalogState,
+    marketCallbacks: PluginMarketCallbacks,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onTestConnection: suspend (ProviderConfig) -> ConnectionProbeResult,
     onFetchModels: suspend (ProviderConfig) -> Result<List<String>>,
@@ -237,6 +241,8 @@ fun SettingsOverlay(
                 initialSection = initialSection,
                 settings = settings,
                 stats = stats,
+                marketCatalog = marketCatalog,
+                marketCallbacks = marketCallbacks,
                 onUpdateSettings = onUpdateSettings,
                 onTestConnection = onTestConnection,
                 onFetchModels = onFetchModels,
@@ -256,6 +262,8 @@ private fun SettingsModalContent(
     initialSection: SettingsSection,
     settings: AppSettings,
     stats: SettingsOverviewStats,
+    marketCatalog: MarketCatalogState,
+    marketCallbacks: PluginMarketCallbacks,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onTestConnection: suspend (ProviderConfig) -> ConnectionProbeResult,
     onFetchModels: suspend (ProviderConfig) -> Result<List<String>>,
@@ -379,6 +387,8 @@ private fun SettingsModalContent(
                     showBackButton = false,
                     settings = settings,
                     stats = stats,
+                    marketCatalog = marketCatalog,
+                    marketCallbacks = marketCallbacks,
                     onBack = {},
                     onNavigate = ::navigateTo,
                     onOpenConfig = { showConfigModal = true },
@@ -442,6 +452,8 @@ private fun SettingsModalContent(
                         showBackButton = true,
                         settings = settings,
                         stats = stats,
+                        marketCatalog = marketCatalog,
+                        marketCallbacks = marketCallbacks,
                         onBack = { narrowShowingDetail = false },
                         onNavigate = ::navigateTo,
                         onOpenConfig = { showConfigModal = true },
@@ -573,7 +585,7 @@ private fun SettingsLeftRail(
             if (engineSections.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = "微内核与引擎",
+                    text = "引擎与系统",
                     color = palette.textMuted,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
@@ -692,6 +704,8 @@ private fun SettingsRightPane(
     showBackButton: Boolean,
     settings: AppSettings,
     stats: SettingsOverviewStats,
+    marketCatalog: MarketCatalogState,
+    marketCallbacks: PluginMarketCallbacks,
     onBack: () -> Unit,
     onNavigate: (SettingsSection) -> Unit,
     onOpenConfig: () -> Unit,
@@ -838,6 +852,7 @@ private fun SettingsRightPane(
                     SettingsSection.APPEARANCE -> AppearanceSection(
                         settings = settings,
                         onUpdateSettings = onUpdateSettings,
+                        onOpenThemeMarket = { onNavigate(SettingsSection.MARKETPLACE) },
                         onToast = onToast,
                     )
 
@@ -860,25 +875,12 @@ private fun SettingsRightPane(
                         onToast = onToast,
                     )
 
-                    SettingsSection.MARKETPLACE -> PluginMarketplaceSection(
+                    SettingsSection.MARKETPLACE -> PluginMarketHub(
                         settings = settings,
-                        onTogglePlugin = { pluginId, enable ->
-                            onUpdateSettings { prev ->
-                                val next = if (enable) prev.enabledPlugins + pluginId else prev.enabledPlugins - pluginId
-                                prev.copy(enabledPlugins = next)
-                            }
-                            onToast(if (enable) "插件已挂载生效" else "插件已卸载")
-                        },
-                        onDeleteCustomPlugin = { pluginId ->
-                            onUpdateSettings { prev ->
-                                prev.copy(
-                                    customPlugins = prev.customPlugins.filterNot { it.id == pluginId },
-                                    enabledPlugins = prev.enabledPlugins - pluginId,
-                                )
-                            }
-                            onToast("已移除第三方插件")
-                        },
-                        onOpenImport = onOpenImportPlugin,
+                        catalog = marketCatalog,
+                        callbacks = marketCallbacks,
+                        onUpdateSettings = onUpdateSettings,
+                        onToast = onToast,
                     )
 
                     SettingsSection.KERNEL_PRIVILEGE -> KernelAndPrivilegeSection(
@@ -1158,7 +1160,7 @@ private fun OverviewDashboardSection(
                     ) {
                         BentoMetricRow(value = settings.enabledPlugins.size.toString(), unit = "项已装")
                         Spacer(modifier = Modifier.height(10.dp))
-                        BentoPillChip("微内核")
+                        BentoPillChip("社区直连")
                     }
                 }
 
@@ -1175,7 +1177,7 @@ private fun OverviewDashboardSection(
                     ) {
                         BentoMetricRow(
                             value = if (stats.recentTokens > 0) formatCompactTokens(stats.recentTokens) else "—",
-                            unit = "词元",
+                            unit = "Token",
                         )
                     }
 
@@ -1224,7 +1226,7 @@ private fun OverviewDashboardSection(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OverviewBentoCard(
                         icon = Icons.Rounded.Security,
-                        title = "内核与权限",
+                        title = "系统与权限",
                         staggerIndex = 2,
                         onClick = { onNavigate(SettingsSection.KERNEL_PRIVILEGE) },
                         modifier = Modifier.weight(1f),
@@ -1316,6 +1318,11 @@ private fun AppearanceBentoCard(
         onClick = onClick,
         modifier = modifier,
     ) {
+        val activeThemeName = remember(settings.activeThemeId, settings.customThemes, palette.isDark) {
+            val all = SilkThemeCatalog.builtIns + settings.customThemes
+            all.firstOrNull { it.id == settings.activeThemeId }?.name
+                ?: if (palette.isDark) "深炭黑" else "柔光白"
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1323,7 +1330,7 @@ private fun AppearanceBentoCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (palette.isDark) "深炭黑" else "柔光白",
+                    text = activeThemeName,
                     color = palette.textPrimary,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
@@ -1369,150 +1376,7 @@ private fun AppearanceBentoCard(
 }
 
 /**
- * Full Microkernel Plugin Marketplace:
- * Install / uninstall workspace tabs (上下文洞察, 任务看板, SSH 远程, 特权终端, 长期记忆),
- * third-party engines (反重力, Codex, 中转站路由), or import custom plugins.
- */
-@Composable
-private fun PluginMarketplaceSection(
-    settings: AppSettings,
-    onTogglePlugin: (String, Boolean) -> Unit,
-    onDeleteCustomPlugin: (String) -> Unit,
-    onOpenImport: () -> Unit,
-) {
-    val palette = LocalSilkPalette.current
-    var selectedCategory by remember { mutableStateOf<PluginCategory?>(null) }
-    val allPlugins = remember(settings.customPlugins) {
-        SilkPluginCatalog.allPlugins(settings.customPlugins)
-    }
-    val filtered = remember(allPlugins, selectedCategory) {
-        if (selectedCategory == null) allPlugins else allPlugins.filter { it.category == selectedCategory }
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            MarketplaceFilterChip("全部", selectedCategory == null) { selectedCategory = null }
-            for (cat in PluginCategory.entries) {
-                MarketplaceFilterChip(cat.label, selectedCategory == cat) { selectedCategory = cat }
-            }
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        Surface(
-            onClick = onOpenImport,
-            shape = RoundedCornerShape(9.dp),
-            color = palette.accent,
-            modifier = Modifier.moPressScale(),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                Text("导入扩展", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            }
-        }
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        filtered.forEachIndexed { idx, plugin ->
-            val installed = settings.enabledPlugins.contains(plugin.id)
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = palette.settingsCard,
-                border = BorderStroke(
-                    1.dp,
-                    if (installed) palette.accent.copy(alpha = 0.45f) else palette.settingsCardBorder,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .moRiseIn(key = "mkt_${plugin.id}", staggerIndex = idx, offsetDp = 12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = plugin.name,
-                                color = palette.textPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            BentoPillChip(plugin.category.label)
-                            Text("v${plugin.version}", color = palette.textMuted, fontSize = 11.sp)
-                        }
-                        Text(
-                            text = plugin.summary,
-                            color = palette.textSecondary,
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for (slot in plugin.slots) {
-                                Text("· ${slot.label}", color = palette.textMuted, fontSize = 11.sp)
-                            }
-                            Text("· ${plugin.author}", color = palette.textMuted, fontSize = 11.sp)
-                        }
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (!plugin.builtIn) {
-                            IconButton(
-                                onClick = { onDeleteCustomPlugin(plugin.id) },
-                                modifier = Modifier.size(30.dp),
-                            ) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除插件", tint = palette.textMuted, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                        Switch(
-                            checked = installed,
-                            onCheckedChange = { onTogglePlugin(plugin.id, it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = palette.accent,
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MarketplaceFilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    val palette = LocalSilkPalette.current
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(8.dp),
-        color = if (selected) palette.settingsNavActiveBg else palette.settingsChipBg,
-        modifier = Modifier.moPressScale(),
-    ) {
-        Text(
-            text = label,
-            color = if (selected) palette.settingsNavActiveIcon else palette.textSecondary,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-        )
-    }
-}
-
-/**
- * Microkernel Scheduler + Root & Shizuku Privilege Control Panel.
+ * Scheduler + Root & Shizuku Privilege Control Panel.
  */
 @Composable
 private fun KernelAndPrivilegeSection(
@@ -1585,8 +1449,8 @@ private fun KernelAndPrivilegeSection(
     }
 
     SettingsSectionCard(
-        title = "微内核调度器状态（SilkMicroKernel）",
-        subtitle = "隔离网络流式通道 / 工具执行通道 / 后台通道，确保 120Hz 渲染零抢占",
+        title = "运行调度状态",
+        subtitle = "独立管理网络流式、工具调用与后台任务通道，保障 120Hz 流畅渲染",
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             KernelStatBox("活跃插件", "${km.activePluginCount}", Modifier.weight(1f))
@@ -1977,20 +1841,85 @@ private fun ProviderConfigSection(
 private fun AppearanceSection(
     settings: AppSettings,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onOpenThemeMarket: () -> Unit,
     onToast: (String) -> Unit,
 ) {
     val palette = LocalSilkPalette.current
     var previewTick by remember { mutableIntStateOf(0) }
     var previewRing by remember { mutableIntStateOf(0) }
     var previewPreset by remember { mutableStateOf(SilkMotion.SpringPreset.POP) }
+    val allThemes = remember(settings.customThemes) { SilkThemeCatalog.builtIns + settings.customThemes }
 
-    SettingsSectionCard(title = "色彩主题") {
+    SettingsSectionCard(title = "明暗模式") {
         SegmentedOptionRow(
             options = ThemeMode.entries,
             selected = settings.themeMode,
             labelOf = { it.label },
-            onSelect = { onUpdateSettings { prev -> prev.copy(themeMode = it) } },
+            onSelect = { onUpdateSettings { prev -> prev.copy(themeMode = it, activeThemeId = "auto") } },
         )
+    }
+
+    SettingsSectionCard(
+        title = "主题皮肤包",
+        subtitle = "点选立即切换整套工作台配色；也可前往插件市场一键安装社区主题",
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (pack in allThemes) {
+                val active = settings.activeThemeId == pack.id
+                Surface(
+                    onClick = {
+                        onUpdateSettings { prev ->
+                            prev.copy(
+                                activeThemeId = pack.id,
+                                themeMode = if (pack.isDark) ThemeMode.DARK else ThemeMode.LIGHT,
+                            )
+                        }
+                        onToast("已切换主题：${pack.name}")
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (active) palette.settingsNavActiveBg else palette.canvas,
+                    border = BorderStroke(
+                        width = if (active) 1.2.dp else 1.dp,
+                        color = if (active) palette.accent else palette.settingsCardBorder,
+                    ),
+                    modifier = Modifier.moPressScale(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(Color(pack.canvasHex))
+                                .border(1.5.dp, Color(pack.accentHex), CircleShape),
+                        )
+                        Text(
+                            text = pack.name,
+                            color = if (active) palette.textPrimary else palette.textSecondary,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onOpenThemeMarket,
+            shape = RoundedCornerShape(9.dp),
+            border = BorderStroke(1.dp, palette.settingsCardBorder),
+            modifier = Modifier.moPressScale(),
+        ) {
+            Icon(Icons.Rounded.Storefront, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("浏览更多社区主题（插件市场）", color = palette.textPrimary, fontSize = 12.5.sp)
+        }
     }
 
     SettingsSectionCard(title = "对话排版风格") {
@@ -2206,6 +2135,7 @@ private fun ToolsSection(
     SettingsSectionCard(title = "快捷斜杠指令一览") {
         val cmds = listOf(
             "/new" to "快速清空并开启全新会话",
+            "/find-plugin 需求" to "AI 智能检索 16,000+ 社区插件与主题",
             "/task 内容" to "添加待办到任务看板（需启用任务看板插件）",
             "/shell 命令" to "经 Root / Shizuku / 普通终端运行命令并返回结果",
             "/mem 事实" to "写入本地长期记忆库，后续对话自动生效",
@@ -2227,41 +2157,40 @@ private fun EngineQuickConnectSection(
     onApplyPreset: (presetId: String, protocol: ProviderProtocol, baseUrl: String, path: String, model: String) -> Unit,
 ) {
     val palette = LocalSilkPalette.current
-    val presets = remember {
+    val localPresets = remember {
         listOf(
-            EngineQuickItem("反重力 (Antigravity) 本机网关", "antigravity", ProviderProtocol.ANTIGRAVITY_GATEWAY, "http://127.0.0.1:8787/v1", "", "gemini-2.5-pro"),
-            EngineQuickItem("Codex 官方 / Responses 接口", "codex", ProviderProtocol.OPENAI_RESPONSES, "https://api.openai.com/v1", "/responses", "gpt-5-codex"),
-            EngineQuickItem("通用 OpenAI 中转站", "relay", ProviderProtocol.OPENAI_COMPATIBLE, "https://api.openai.com/v1", "/chat/completions", "gpt-4o"),
-            EngineQuickItem("本机 Ollama 本地推理", "local", ProviderProtocol.OPENAI_COMPATIBLE, "http://127.0.0.1:11434/v1", "", "qwen2.5:14b"),
-            EngineQuickItem("本机 DSH / LM Studio 网关", "local", ProviderProtocol.OPENAI_COMPATIBLE, "http://127.0.0.1:8080/v1", "", "deepseek-chat"),
+            EngineQuickItem("反重力 (Antigravity) 本机网关", "antigravity", ProviderProtocol.ANTIGRAVITY_GATEWAY, "http://127.0.0.1:8787/v1", "", "gemini-2.5-pro", "本地直连"),
+            EngineQuickItem("本机 Ollama 本地推理", "local", ProviderProtocol.OPENAI_COMPATIBLE, "http://127.0.0.1:11434/v1", "", "qwen2.5:14b", "本地直连"),
+            EngineQuickItem("本机 DSH / LM Studio 网关", "local", ProviderProtocol.OPENAI_COMPATIBLE, "http://127.0.0.1:8080/v1", "", "deepseek-chat", "本地直连"),
+        )
+    }
+    val cloudPresets = remember {
+        listOf(
+            EngineQuickItem("Codex 官方 / Responses API", "codex", ProviderProtocol.OPENAI_RESPONSES, "https://api.openai.com/v1", "/responses", "gpt-5-codex", "云端 API"),
+            EngineQuickItem("通用 OpenAI 中转站", "relay", ProviderProtocol.OPENAI_COMPATIBLE, "https://api.openai.com/v1", "/chat/completions", "gpt-4o", "API 中转"),
+            EngineQuickItem("DeepSeek 官方 / 中转", "deepseek", ProviderProtocol.OPENAI_COMPATIBLE, "https://api.deepseek.com/v1", "/chat/completions", "deepseek-chat", "云端 API"),
+            EngineQuickItem("Anthropic Claude API", "anthropic", ProviderProtocol.ANTHROPIC_MESSAGES, "https://api.anthropic.com", "/v1/messages", "claude-3-7-sonnet-latest", "云端 API"),
         )
     }
 
     SettingsSectionCard(
-        title = "第三方引擎一键模板",
-        subtitle = "点选后自动填充协议与默认地址，随后可在「模型与协议」填入中转地址与密钥",
+        title = "本机运行引擎（127.0.0.1 免密直连）",
+        subtitle = "连接运行在当前设备上的本地 AI 网关或推理服务，无需配置 API Key",
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            for (item in presets) {
-                Surface(
-                    onClick = { onApplyPreset(item.presetId, item.protocol, item.url, item.path, item.model) },
-                    shape = RoundedCornerShape(11.dp),
-                    color = palette.canvas,
-                    border = BorderStroke(1.dp, palette.settingsCardBorder),
-                    modifier = Modifier.fillMaxWidth().moPressScale(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(item.title, color = palette.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                            Text("${item.url} · ${item.model}", color = palette.textMuted, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
-                        }
-                        Text("套用", color = palette.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
+            for (item in localPresets) {
+                EngineQuickRowCard(item = item, onApply = onApplyPreset)
+            }
+        }
+    }
+
+    SettingsSectionCard(
+        title = "云端服务商与 API 中转站模板",
+        subtitle = "套用协议与路径模板后，在「模型」页面填入你的中转地址与 API Key 即可使用",
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            for (item in cloudPresets) {
+                EngineQuickRowCard(item = item, onApply = onApplyPreset)
             }
             Text(
                 text = "当前地址：${settings.provider.baseUrl}",
@@ -2273,6 +2202,39 @@ private fun EngineQuickConnectSection(
     }
 }
 
+@Composable
+private fun EngineQuickRowCard(
+    item: EngineQuickItem,
+    onApply: (presetId: String, protocol: ProviderProtocol, baseUrl: String, path: String, model: String) -> Unit,
+) {
+    val palette = LocalSilkPalette.current
+    Surface(
+        onClick = { onApply(item.presetId, item.protocol, item.url, item.path, item.model) },
+        shape = RoundedCornerShape(11.dp),
+        color = palette.canvas,
+        border = BorderStroke(1.dp, palette.settingsCardBorder),
+        modifier = Modifier.fillMaxWidth().moPressScale(),
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(item.title, color = palette.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                    BentoPillChip(item.badge)
+                }
+                Text("${item.url} · ${item.model}", color = palette.textMuted, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+            }
+            Text("套用", color = palette.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
 private data class EngineQuickItem(
     val title: String,
     val presetId: String,
@@ -2280,6 +2242,7 @@ private data class EngineQuickItem(
     val url: String,
     val path: String,
     val model: String,
+    val badge: String,
 )
 
 @Composable
@@ -2288,13 +2251,13 @@ private fun UsageSection(
     settings: AppSettings,
 ) {
     val palette = LocalSilkPalette.current
-    SettingsSectionCard(title = "本地会话与词元统计") {
+    SettingsSectionCard(title = "本地会话与 Token 统计") {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Surface(shape = RoundedCornerShape(11.dp), color = palette.canvas, modifier = Modifier.weight(1f)) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text("当前会话估算", color = palette.textMuted, fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text("${formatCompactTokens(stats.recentTokens)} 词元", color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text("${formatCompactTokens(stats.recentTokens)} Token", color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 }
             }
             Surface(shape = RoundedCornerShape(11.dp), color = palette.canvas, modifier = Modifier.weight(1f)) {
@@ -2307,7 +2270,7 @@ private fun UsageSection(
         }
         Spacer(modifier = Modifier.height(10.dp))
         Text(
-            text = "上下文上限：${settings.contextWindowTokens / 1000}K 词元 · 所有记录仅存于本机数据库，绝不上传第三方。",
+            text = "上下文上限：${settings.contextWindowTokens / 1000}K Token · 所有记录仅存于本机数据库，绝不上传第三方。",
             color = palette.textMuted,
             fontSize = 12.sp,
         )
@@ -2318,7 +2281,7 @@ private fun UsageSection(
 private fun AboutSection(onToast: (String) -> Unit) {
     val palette = LocalSilkPalette.current
     val clipboard = LocalClipboardManager.current
-    SettingsSectionCard(title = "SilkAgent 原生微内核 AI 工作台") {
+    SettingsSectionCard(title = "SilkAgent 原生 AI 工作台") {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -2331,7 +2294,7 @@ private fun AboutSection(onToast: (String) -> Unit) {
             }
             Column {
                 Text("SilkAgent v${BuildConfig.VERSION_NAME}", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Text("Kotlin + Jetpack Compose · 120Hz 微内核插件架构 · MIT 开源", color = palette.textSecondary, fontSize = 12.sp)
+                Text("Kotlin + Jetpack Compose · 120Hz 原生架构 · MIT 开源", color = palette.textSecondary, fontSize = 12.sp)
             }
         }
         Spacer(modifier = Modifier.height(14.dp))
@@ -2972,12 +2935,8 @@ private fun ModelsHubSection(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
-                                            Text(
-                                                text = row.slug,
-                                                color = palette.textMuted,
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                            )
+                                            val isLocalRow = row.config.baseUrl.contains("127.0.0.1") || row.config.baseUrl.contains("localhost")
+                                            BentoPillChip(if (isLocalRow) "本地引擎" else "API 中转")
                                             if (isCurrent) {
                                                 BentoPillChip("当前")
                                             }
@@ -3009,7 +2968,7 @@ private fun ModelsHubSection(
                                                 .background(if (row.isConfigured) palette.success else palette.danger),
                                         )
                                         Text(
-                                            text = if (row.isConfigured) "已配置" else "需要接口密钥",
+                                            text = if (row.isConfigured) "已配置" else "需要 API Key",
                                             color = if (row.isConfigured) palette.success else palette.danger,
                                             fontSize = 12.sp,
                                         )

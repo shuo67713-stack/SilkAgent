@@ -14,7 +14,9 @@ import dev.silkagent.app.core.model.AgentPermissionMode
 import dev.silkagent.app.core.model.AppSettings
 import dev.silkagent.app.core.model.ChatLayoutStyle
 import dev.silkagent.app.core.model.CustomPluginSpec
+import dev.silkagent.app.core.model.CustomThemePack
 import dev.silkagent.app.core.model.DefaultBotPresets
+import dev.silkagent.app.core.model.MarketIndexSource
 import dev.silkagent.app.core.model.MemoryNote
 import dev.silkagent.app.core.model.MotionMode
 import dev.silkagent.app.core.model.PluginIds
@@ -51,6 +53,8 @@ class SettingsStore(private val context: Context) {
         val TEMPERATURE = floatPreferencesKey("provider_temperature")
         val SAVED_CHANNELS_JSON = stringPreferencesKey("saved_channels_json")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val ACTIVE_THEME_ID = stringPreferencesKey("active_theme_id")
+        val CUSTOM_THEMES_JSON = stringPreferencesKey("custom_themes_json")
         val MOTION_MODE = stringPreferencesKey("motion_mode")
         val CHAT_LAYOUT_STYLE = stringPreferencesKey("chat_layout_style")
         val PERMISSION_MODE = stringPreferencesKey("permission_mode")
@@ -61,6 +65,12 @@ class SettingsStore(private val context: Context) {
         val BOTS_JSON = stringPreferencesKey("bots_json")
         val ENABLED_PLUGINS_JSON = stringPreferencesKey("enabled_plugins_json")
         val CUSTOM_PLUGINS_JSON = stringPreferencesKey("custom_plugins_json")
+        val FAVORITE_PLUGINS_JSON = stringPreferencesKey("favorite_plugins_json")
+        val PLUGIN_NOTES_JSON = stringPreferencesKey("plugin_notes_json")
+        val PLUGIN_GROUPS_JSON = stringPreferencesKey("plugin_groups_json")
+        val MARKET_REGION = stringPreferencesKey("market_region")
+        val AI_SEARCH_ENABLED = booleanPreferencesKey("ai_search_enabled")
+        val MARKET_SOURCES_JSON = stringPreferencesKey("market_sources_json")
         val SSH_HOSTS_JSON = stringPreferencesKey("ssh_hosts_json")
         val MEMORIES_JSON = stringPreferencesKey("memories_json")
         val DISCOVERED_MODELS_JSON = stringPreferencesKey("discovered_models_json")
@@ -84,6 +94,8 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.TEMPERATURE] = next.provider.temperature.coerceIn(0f, 2f)
             prefs[Keys.SAVED_CHANNELS_JSON] = json.encodeToString(next.savedChannels)
             prefs[Keys.THEME_MODE] = next.themeMode.name
+            prefs[Keys.ACTIVE_THEME_ID] = next.activeThemeId
+            prefs[Keys.CUSTOM_THEMES_JSON] = json.encodeToString(next.customThemes)
             prefs[Keys.MOTION_MODE] = next.motionMode.name
             prefs[Keys.CHAT_LAYOUT_STYLE] = next.chatLayoutStyle.name
             prefs[Keys.PERMISSION_MODE] = next.permissionMode.name
@@ -94,6 +106,12 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.BOTS_JSON] = json.encodeToString(next.bots.ifEmpty { DefaultBotPresets.defaults })
             prefs[Keys.ENABLED_PLUGINS_JSON] = json.encodeToString(next.enabledPlugins.toList())
             prefs[Keys.CUSTOM_PLUGINS_JSON] = json.encodeToString(next.customPlugins)
+            prefs[Keys.FAVORITE_PLUGINS_JSON] = json.encodeToString(next.favoritePluginIds.toList())
+            prefs[Keys.PLUGIN_NOTES_JSON] = json.encodeToString(next.pluginNotes)
+            prefs[Keys.PLUGIN_GROUPS_JSON] = json.encodeToString(next.pluginGroups)
+            prefs[Keys.MARKET_REGION] = next.marketRegion
+            prefs[Keys.AI_SEARCH_ENABLED] = next.aiSearchEnabled
+            prefs[Keys.MARKET_SOURCES_JSON] = json.encodeToString(next.marketSources)
             prefs[Keys.SSH_HOSTS_JSON] = json.encodeToString(next.sshHosts)
             prefs[Keys.MEMORIES_JSON] = json.encodeToString(next.memories)
             prefs[Keys.DISCOVERED_MODELS_JSON] = json.encodeToString(next.discoveredModels)
@@ -139,6 +157,21 @@ class SettingsStore(private val context: Context) {
         val customPlugins = prefs[Keys.CUSTOM_PLUGINS_JSON]
             ?.let { raw -> runCatching { json.decodeFromString<List<CustomPluginSpec>>(raw) }.getOrNull() }
             ?: emptyList()
+        val customThemes = prefs[Keys.CUSTOM_THEMES_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<List<CustomThemePack>>(raw) }.getOrNull() }
+            ?: emptyList()
+        val favoritePluginIds = prefs[Keys.FAVORITE_PLUGINS_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<List<String>>(raw).toSet() }.getOrNull() }
+            ?: emptySet()
+        val pluginNotes = prefs[Keys.PLUGIN_NOTES_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull() }
+            ?: emptyMap()
+        val pluginGroups = prefs[Keys.PLUGIN_GROUPS_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull() }
+            ?: emptyMap()
+        val marketSources = prefs[Keys.MARKET_SOURCES_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<List<MarketIndexSource>>(raw) }.getOrNull() }
+            ?: emptyList()
         val sshHosts = prefs[Keys.SSH_HOSTS_JSON]
             ?.let { raw -> runCatching { json.decodeFromString<List<SshHostConfig>>(raw) }.getOrNull() }
             ?: emptyList()
@@ -164,6 +197,8 @@ class SettingsStore(private val context: Context) {
             ),
             savedChannels = savedChannels,
             themeMode = themeMode,
+            activeThemeId = prefs[Keys.ACTIVE_THEME_ID] ?: "auto",
+            customThemes = customThemes,
             motionMode = motionMode,
             chatLayoutStyle = chatLayoutStyle,
             permissionMode = permissionMode,
@@ -174,6 +209,12 @@ class SettingsStore(private val context: Context) {
             bots = bots,
             enabledPlugins = enabledPlugins,
             customPlugins = customPlugins,
+            favoritePluginIds = favoritePluginIds,
+            pluginNotes = pluginNotes,
+            pluginGroups = pluginGroups,
+            marketRegion = prefs[Keys.MARKET_REGION] ?: "china",
+            aiSearchEnabled = prefs[Keys.AI_SEARCH_ENABLED] ?: false,
+            marketSources = marketSources,
             sshHosts = sshHosts,
             memories = memories,
             discoveredModels = discoveredModels,

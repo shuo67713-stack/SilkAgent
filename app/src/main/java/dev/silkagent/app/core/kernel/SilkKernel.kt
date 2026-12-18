@@ -115,7 +115,7 @@ object SilkPluginCatalog {
         SilkPluginManifest(
             id = PluginIds.CONTEXT_INSIGHT,
             name = "上下文洞察",
-            summary = "按需挂载「上下文」视图，实时分析词元占用比例并支持一键导出整段 Markdown",
+            summary = "按需挂载「上下文」视图，实时分析 Token 占用比例并支持一键导出整段 Markdown",
             version = "1.0.0",
             author = "SilkAgent 官方",
             category = PluginCategory.WORKSPACE,

@@ -1,0 +1,12 @@
+{
+  "id": "shuo67713-stack/silk-memory-workflow",
+  "name": "长期记忆与任务流技能包 (Memory & Workflow)",
+  "description": "配合 /mem、/task 与 /find-plugin，建立长会话上下文压缩、目标拆解与跨会话知识沉淀标准流程。",
+  "version": "1.0.0",
+  "author": "SilkAgent Official",
+  "category": "productivity",
+  "kind": "skill",
+  "slashCommand": "/workflow",
+  "capabilities": ["prompt"],
+  "skillPrompt": "协助用户推进复杂多步骤任务与长期项目时，请遵循：\n1. 阶段拆解：将大目标拆成 3~6 个可验证里程碑，建议用户用 /task 记录关键待办。\n2. 记忆沉淀：遇到稳定偏好、环境路径或长期约定（不含密码/Token/密钥）时，提示用户通过 /mem 写入长期记忆。\n3. 能力扩展：缺少特定工具或主题时，主动建议通过 /find-plugin 从 GitHub 与社区目录检索安装。\n4. 定期压缩：当上下文占用较高时，先输出精炼的「现状 / 已完成 / 下一步」摘要再继续推进。"
+}

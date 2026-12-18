@@ -14,6 +14,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import dev.silkagent.app.core.model.CustomThemePack
 import dev.silkagent.app.core.model.ThemeMode
 
 @Immutable
@@ -127,6 +128,176 @@ private val LightSilkPalette = SilkPalette(
 
 val LocalSilkPalette = staticCompositionLocalOf { DarkSilkPalette }
 
+object SilkThemeCatalog {
+    val builtIns: List<CustomThemePack> = listOf(
+        CustomThemePack(
+            id = "theme_graphite",
+            name = "深炭黑",
+            author = "SilkAgent",
+            description = "默认旗舰级中性深炭灰工作台，低眩光高对比",
+            isDark = true,
+            canvasHex = 0xFF171719,
+            sidebarHex = 0xFF131315,
+            surfaceHex = 0xFF202024,
+            cardHex = 0xFF1E1E22,
+            borderHex = 0xFF2B2B31,
+            accentHex = 0xFF6B8AFF,
+            textPrimaryHex = 0xFFECEEF2,
+            textSecondaryHex = 0xFFA1A5B0,
+        ),
+        CustomThemePack(
+            id = "theme_soft_light",
+            name = "柔光白",
+            author = "SilkAgent",
+            description = "清爽通透的浅色办公主题，日间高可读性",
+            isDark = false,
+            canvasHex = 0xFFF8F9FA,
+            sidebarHex = 0xFFF1F3F6,
+            surfaceHex = 0xFFFFFFFF,
+            cardHex = 0xFFFFFFFF,
+            borderHex = 0xFFE3E6EE,
+            accentHex = 0xFF3B63F6,
+            textPrimaryHex = 0xFF14161B,
+            textSecondaryHex = 0xFF525866,
+        ),
+        CustomThemePack(
+            id = "theme_oled_obsidian",
+            name = "纯黑 OLED",
+            author = "SilkAgent",
+            description = "AMOLED 纯黑省电画布，深邃黑曜石质感",
+            isDark = true,
+            canvasHex = 0xFF000000,
+            sidebarHex = 0xFF08080A,
+            surfaceHex = 0xFF111114,
+            cardHex = 0xFF121216,
+            borderHex = 0xFF23232A,
+            accentHex = 0xFF7C9BFF,
+            textPrimaryHex = 0xFFF4F5F7,
+            textSecondaryHex = 0xFF9CA3AF,
+        ),
+        CustomThemePack(
+            id = "theme_tokyo_night",
+            name = "东京夜幕",
+            author = "SilkAgent",
+            description = "经典代码编辑器蓝紫夜景配色，长时间编码更舒适",
+            isDark = true,
+            canvasHex = 0xFF1A1B26,
+            sidebarHex = 0xFF16161E,
+            surfaceHex = 0xFF24283B,
+            cardHex = 0xFF1F2335,
+            borderHex = 0xFF2F3549,
+            accentHex = 0xFF7AA2F7,
+            textPrimaryHex = 0xFFC0CAF5,
+            textSecondaryHex = 0xFF9AA5CE,
+        ),
+        CustomThemePack(
+            id = "theme_nord_frost",
+            name = "北欧极光",
+            author = "SilkAgent",
+            description = "冷静克制的 Nord 极地蓝灰与冰青点缀",
+            isDark = true,
+            canvasHex = 0xFF242933,
+            sidebarHex = 0xFF1E222A,
+            surfaceHex = 0xFF2E3440,
+            cardHex = 0xFF2B303B,
+            borderHex = 0xFF3B4252,
+            accentHex = 0xFF88C0D0,
+            textPrimaryHex = 0xFFECEFF4,
+            textSecondaryHex = 0xFFD8DEE9,
+        ),
+        CustomThemePack(
+            id = "theme_emerald_studio",
+            name = "翡翠终端",
+            author = "SilkAgent",
+            description = "深林墨绿与青翠高亮，适合系统运维与命令行任务",
+            isDark = true,
+            canvasHex = 0xFF101715,
+            sidebarHex = 0xFF0C1210,
+            surfaceHex = 0xFF18221F,
+            cardHex = 0xFF16201D,
+            borderHex = 0xFF253530,
+            accentHex = 0xFF34D399,
+            textPrimaryHex = 0xFFE6F4EF,
+            textSecondaryHex = 0xFF98B5AA,
+        ),
+        CustomThemePack(
+            id = "theme_warm_paper",
+            name = "暖纸阅读",
+            author = "SilkAgent",
+            description = "低蓝光羊皮纸浅色护眼配色，适合长文阅读与写作",
+            isDark = false,
+            canvasHex = 0xFFF7F3EA,
+            sidebarHex = 0xFFEFE9DC,
+            surfaceHex = 0xFFFCF9F2,
+            cardHex = 0xFFFFFDF8,
+            borderHex = 0xFFE2DACB,
+            accentHex = 0xFFC26D2D,
+            textPrimaryHex = 0xFF2B241D,
+            textSecondaryHex = 0xFF6B5E50,
+        ),
+    )
+
+    fun toPalette(pack: CustomThemePack): SilkPalette {
+        val canvas = Color(pack.canvasHex)
+        val sidebar = Color(pack.sidebarHex)
+        val surface = Color(pack.surfaceHex)
+        val card = Color(pack.cardHex)
+        val border = Color(pack.borderHex)
+        val accent = Color(pack.accentHex)
+        val textPrimary = Color(pack.textPrimaryHex)
+        val textSecondary = Color(pack.textSecondaryHex)
+        val muted = textSecondary.copy(alpha = 0.72f)
+        val base = if (pack.isDark) DarkSilkPalette else LightSilkPalette
+        return base.copy(
+            isDark = pack.isDark,
+            canvas = canvas,
+            sidebar = sidebar,
+            surfaceGlass = surface,
+            surfaceElevated = surface,
+            surfaceHover = if (pack.isDark) surface.copy(alpha = 0.92f) else border.copy(alpha = 0.45f),
+            glassBorder = border,
+            divider = border.copy(alpha = 0.85f),
+            userBubble = if (pack.isDark) surface else accent.copy(alpha = 0.12f),
+            userBubbleText = textPrimary,
+            codeBackground = sidebar,
+            codeHeader = card,
+            inlineCodeBg = surface,
+            inlineCodeBorder = border,
+            thinkingBg = card,
+            accent = accent,
+            accentSoft = accent.copy(alpha = if (pack.isDark) 0.18f else 0.12f),
+            textPrimary = textPrimary,
+            textSecondary = textSecondary,
+            textMuted = muted,
+            settingsRail = sidebar,
+            settingsPane = canvas,
+            settingsCard = card,
+            settingsCardBorder = border,
+            settingsNavActiveBg = accent.copy(alpha = if (pack.isDark) 0.22f else 0.14f),
+            settingsNavActiveIcon = accent,
+            settingsChipBg = if (pack.isDark) surface else border.copy(alpha = 0.55f),
+        )
+    }
+
+    fun resolve(
+        themeMode: ThemeMode,
+        activeThemeId: String,
+        customThemes: List<CustomThemePack>,
+        systemDark: Boolean,
+    ): SilkPalette {
+        if (activeThemeId.isNotBlank() && activeThemeId != "auto") {
+            val found = (builtIns + customThemes).firstOrNull { it.id == activeThemeId }
+            if (found != null) return toPalette(found)
+        }
+        val isDark = when (themeMode) {
+            ThemeMode.SYSTEM -> systemDark
+            ThemeMode.DARK -> true
+            ThemeMode.LIGHT -> false
+        }
+        return if (isDark) DarkSilkPalette else LightSilkPalette
+    }
+}
+
 private val SilkTypography = Typography(
     headlineSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -164,14 +335,18 @@ private val SilkTypography = Typography(
 @Composable
 fun SilkTheme(
     themeMode: ThemeMode,
+    activeThemeId: String = "auto",
+    customThemes: List<CustomThemePack> = emptyList(),
     content: @Composable () -> Unit,
 ) {
-    val isDark = when (themeMode) {
-        ThemeMode.SYSTEM -> isSystemInDarkTheme()
-        ThemeMode.DARK -> true
-        ThemeMode.LIGHT -> false
-    }
-    val palette = if (isDark) DarkSilkPalette else LightSilkPalette
+    val systemDark = isSystemInDarkTheme()
+    val palette = SilkThemeCatalog.resolve(
+        themeMode = themeMode,
+        activeThemeId = activeThemeId,
+        customThemes = customThemes,
+        systemDark = systemDark,
+    )
+    val isDark = palette.isDark
     val colorScheme = if (isDark) {
         darkColorScheme(
             primary = palette.accent,

@@ -1,0 +1,110 @@
+{
+  "name": "SilkAgent Official GitHub Runtime Skill Packs",
+  "updated": "2026-12-18T00:00:00Z",
+  "count": 6,
+  "categories": {
+    "runtime": { "zh": "运行技能包", "en": "Runtime Skills" },
+    "ops": { "zh": "系统运维", "en": "System Ops" },
+    "research": { "zh": "检索研究", "en": "Research" },
+    "dev": { "zh": "代码工程", "en": "Development" },
+    "productivity": { "zh": "效率工作流", "en": "Productivity" }
+  },
+  "plugins": [
+    {
+      "name": "silk-core-runtime",
+      "owner": "shuo67713-stack",
+      "title": "核心运行技能包 (Core Runtime)",
+      "url": "https://github.com/shuo67713-stack/SilkAgent/tree/main/skills/core-runtime",
+      "homepage": "https://github.com/shuo67713-stack/SilkAgent",
+      "category": ["runtime", "productivity"],
+      "description": {
+        "zh": "SilkAgent 推荐必装基础运行技能包：规范工具调用决策、结构化 Markdown 输出、上下文安全防注入与高效推理。",
+        "en": "Essential core runtime skill pack for SilkAgent: tool-use discipline, structured output, and prompt-injection safety."
+      },
+      "version": "1.0.0",
+      "stars": 999,
+      "downloads": 12000,
+      "capabilities": ["prompt"]
+    },
+    {
+      "name": "silk-android-ops",
+      "owner": "shuo67713-stack",
+      "title": "Android 设备运维技能包 (Root / Shizuku)",
+      "url": "https://github.com/shuo67713-stack/SilkAgent/tree/main/skills/android-ops",
+      "homepage": "https://github.com/shuo67713-stack/SilkAgent",
+      "category": ["runtime", "ops"],
+      "description": {
+        "zh": "配合 Root / Shizuku 终端使用：只读巡检优先、绝不动系统分区守则、进程/网络/电池/存储排错命令模板。",
+        "en": "Safe Android device ops skill pack for Root/Shizuku shell workflows with read-only-first and system-partition guardrails."
+      },
+      "version": "1.0.0",
+      "stars": 880,
+      "downloads": 9600,
+      "capabilities": ["prompt", "shell"]
+    },
+    {
+      "name": "silk-web-research",
+      "owner": "shuo67713-stack",
+      "title": "深度网页调研技能包 (Web Research)",
+      "url": "https://github.com/shuo67713-stack/SilkAgent/tree/main/skills/web-research",
+      "homepage": "https://github.com/shuo67713-stack/SilkAgent",
+      "category": ["runtime", "research"],
+      "description": {
+        "zh": "配合内置网页抓取工具，提供多源比对、正文提炼、引用溯源与不可信网页内容防注入隔离规则。",
+        "en": "Structured multi-source web research, extraction, citation, and untrusted-content isolation rules."
+      },
+      "version": "1.0.0",
+      "stars": 760,
+      "downloads": 8400,
+      "capabilities": ["prompt", "network"]
+    },
+    {
+      "name": "silk-code-architect",
+      "owner": "shuo67713-stack",
+      "title": "全栈代码工程技能包 (Code Architect)",
+      "url": "https://github.com/shuo67713-stack/SilkAgent/tree/main/skills/code-architect",
+      "homepage": "https://github.com/shuo67713-stack/SilkAgent",
+      "category": ["runtime", "dev"],
+      "description": {
+        "zh": "面向 Kotlin / Compose / Python / TypeScript 工程任务的架构设计、最小 Diff 修改、边界排查与单元测试规范。",
+        "en": "Engineering skill pack for clean architecture, minimal diffs, edge-case auditing, and unit test generation."
+      },
+      "version": "1.0.0",
+      "stars": 820,
+      "downloads": 9100,
+      "capabilities": ["prompt"]
+    },
+    {
+      "name": "silk-plugin-author",
+      "owner": "shuo67713-stack",
+      "title": "插件与主题创作技能包 (Plugin Author)",
+      "url": "https://github.com/shuo67713-stack/SilkAgent/tree/main/skills/plugin-author",
+      "homepage": "https://github.com/shuo67713-stack/SilkAgent",
+      "category": ["runtime", "dev"],
+      "description": {
+        "zh": "让 AI 现场为你编写 SilkAgent / DSH 兼容的 SKILL.md 技能包、HTTP/CLI 工具清单以及自定义配色主题 JSON。",
+        "en": "Author SilkAgent & DSH compatible SKILL.md packs, declarative HTTP/CLI tool manifests, and custom theme JSON packs."
+      },
+      "version": "1.0.0",
+      "stars": 710,
+      "downloads": 6800,
+      "capabilities": ["prompt"]
+    },
+    {
+      "name": "silk-memory-workflow",
+      "owner": "shuo67713-stack",
+      "title": "长期记忆与任务流技能包 (Memory & Workflow)",
+      "url": "https://github.com/shuo67713-stack/SilkAgent/tree/main/skills/memory-workflow",
+      "homepage": "https://github.com/shuo67713-stack/SilkAgent",
+      "category": ["runtime", "productivity"],
+      "description": {
+        "zh": "配合 /mem、/task 与 /find-plugin，建立长会话上下文压缩、目标拆解与跨会话知识沉淀标准流程。",
+        "en": "Long-term memory curation, context compression, and task breakdown workflow paired with /mem and /task."
+      },
+      "version": "1.0.0",
+      "stars": 690,
+      "downloads": 7200,
+      "capabilities": ["prompt"]
+    }
+  ]
+}

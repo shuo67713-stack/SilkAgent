@@ -227,9 +227,50 @@ data class CustomPluginSpec(
     val name: String,
     val description: String,
     val version: String = "1.0.0",
-    val author: String = "第三方扩展",
-    val category: String = "第三方插件",
+    val author: String = "社区扩展",
+    val category: String = "tools",
     val endpointUrl: String = "",
+    val kind: String = "skill", // skill | http_tool | shell_tool | theme | dsh_package
+    val sourceUrl: String = "",
+    val npmPackage: String = "",
+    val localPath: String = "",
+    val skillContent: String = "",
+    val slashCommand: String = "",
+    val httpMethod: String = "GET",
+    val shellCommandTemplate: String = "",
+    val capabilities: List<String> = emptyList(),
+    val mountedAdapters: List<String> = emptyList(),
+    val themeId: String = "",
+    val installedAt: Long = 0L,
+)
+
+@Immutable
+@Serializable
+data class CustomThemePack(
+    val id: String,
+    val name: String,
+    val author: String = "SilkAgent",
+    val description: String = "",
+    val isDark: Boolean = true,
+    val canvasHex: Long,
+    val sidebarHex: Long,
+    val surfaceHex: Long,
+    val cardHex: Long,
+    val borderHex: Long,
+    val accentHex: Long,
+    val textPrimaryHex: Long,
+    val textSecondaryHex: Long,
+    val sourcePluginId: String = "",
+)
+
+@Immutable
+@Serializable
+data class MarketIndexSource(
+    val id: String,
+    val name: String,
+    val url: String,
+    val enabled: Boolean = true,
+    val builtIn: Boolean = false,
 )
 
 @Immutable
@@ -258,6 +299,8 @@ data class AppSettings(
     val provider: ProviderConfig = ProviderConfig(),
     val savedChannels: List<SavedChannelProfile> = emptyList(),
     val themeMode: ThemeMode = ThemeMode.DARK,
+    val activeThemeId: String = "auto",
+    val customThemes: List<CustomThemePack> = emptyList(),
     val motionMode: MotionMode = MotionMode.ON,
     val chatLayoutStyle: ChatLayoutStyle = ChatLayoutStyle.DOCUMENT,
     val permissionMode: AgentPermissionMode = AgentPermissionMode.CREATOR,
@@ -268,6 +311,12 @@ data class AppSettings(
     val bots: List<AgentBotPreset> = DefaultBotPresets.defaults,
     val enabledPlugins: Set<String> = PluginIds.defaultEnabled,
     val customPlugins: List<CustomPluginSpec> = emptyList(),
+    val favoritePluginIds: Set<String> = emptySet(),
+    val pluginNotes: Map<String, String> = emptyMap(),
+    val pluginGroups: Map<String, String> = emptyMap(),
+    val marketRegion: String = "china",
+    val aiSearchEnabled: Boolean = false,
+    val marketSources: List<MarketIndexSource> = emptyList(),
     val sshHosts: List<SshHostConfig> = emptyList(),
     val memories: List<MemoryNote> = emptyList(),
     val discoveredModels: List<String> = emptyList(),

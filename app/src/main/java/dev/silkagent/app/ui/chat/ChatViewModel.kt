@@ -10,6 +10,12 @@ import dev.silkagent.app.core.kernel.KernelToolBus
 import dev.silkagent.app.core.kernel.LocalPortService
 import dev.silkagent.app.core.kernel.SilkMicroKernel
 import dev.silkagent.app.core.kernel.SilkPluginCatalog
+import dev.silkagent.app.core.market.AiPluginRecommendation
+import dev.silkagent.app.core.market.CommunityPluginEntry
+import dev.silkagent.app.core.market.MarketCatalogState
+import dev.silkagent.app.core.market.MarketDiagnosticsReport
+import dev.silkagent.app.core.market.PluginInstallResult
+import dev.silkagent.app.core.market.SilkPluginEngine
 import dev.silkagent.app.core.model.AgentPermissionMode
 import dev.silkagent.app.core.model.AppSettings
 import dev.silkagent.app.core.model.AttachmentKind
@@ -69,6 +75,7 @@ data class ChatUiState(
     val pendingAttachments: List<ChatAttachment> = emptyList(),
     val pendingApproval: PendingToolApproval? = null,
     val discoveredLocalServices: List<LocalPortService> = emptyList(),
+    val marketCatalog: MarketCatalogState = MarketCatalogState(),
     val bannerMessage: String? = null,
 )
 
@@ -80,6 +87,7 @@ class ChatViewModel(
     private val transport: AgentTransport,
     private val privilegeBridge: PrivilegeBridge,
     private val toolBus: KernelToolBus,
+    private val pluginEngine: SilkPluginEngine,
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
@@ -125,8 +133,9 @@ class ChatViewModel(
         pendingAttachments,
         pendingApproval,
         discoveredLocalServices,
-    ) { atts, appr, locals ->
-        InteractiveBundle(atts, appr, locals)
+        pluginEngine.catalogState,
+    ) { atts, appr, locals, catalog ->
+        InteractiveBundle(atts, appr, locals, catalog)
     }
 
     val uiState: StateFlow<ChatUiState> = combine(
@@ -191,6 +200,7 @@ class ChatViewModel(
             pendingAttachments = inter.attachments,
             pendingApproval = inter.approval,
             discoveredLocalServices = inter.localServices,
+            marketCatalog = inter.catalog,
             bannerMessage = banner,
         )
     }.stateIn(
@@ -410,6 +420,143 @@ class ChatViewModel(
         return res
     }
 
+    suspend fun loadMarketCatalog(forceRefresh: Boolean = false): MarketCatalogState {
+        val s = uiState.value.settings
+        return pluginEngine.loadCatalog(
+            region = s.marketRegion,
+            extraSources = s.marketSources,
+            forceRefresh = forceRefresh,
+        )
+    }
+
+    suspend fun installCommunityPlugin(
+        entry: CommunityPluginEntry,
+        onProgress: (String) -> Unit = {},
+    ): PluginInstallResult {
+        val s = uiState.value.settings
+        val result = pluginEngine.installCommunityPlugin(entry, s.marketRegion, onProgress)
+        if (result.success && result.spec != null) {
+            val spec = result.spec
+            val theme = result.compiledTheme
+            settingsStore.updateSettings { prev ->
+                val nextCustoms = prev.customPlugins.filterNot { it.id == spec.id } + spec
+                val nextThemes = if (theme != null) {
+                    prev.customThemes.filterNot { it.id == theme.id } + theme
+                } else {
+                    prev.customThemes
+                }
+                prev.copy(
+                    customPlugins = nextCustoms,
+                    enabledPlugins = prev.enabledPlugins + spec.id,
+                    customThemes = nextThemes,
+                    activeThemeId = theme?.id ?: prev.activeThemeId,
+                )
+            }
+        }
+        return result
+    }
+
+    suspend fun installPluginFromDirectInput(
+        rawInput: String,
+        onProgress: (String) -> Unit = {},
+    ): PluginInstallResult {
+        val s = uiState.value.settings
+        val result = pluginEngine.installFromDirectInput(rawInput, s.marketRegion, onProgress)
+        if (result.success && result.spec != null) {
+            val spec = result.spec
+            val theme = result.compiledTheme
+            settingsStore.updateSettings { prev ->
+                val nextCustoms = prev.customPlugins.filterNot { it.id == spec.id } + spec
+                val nextThemes = if (theme != null) {
+                    prev.customThemes.filterNot { it.id == theme.id } + theme
+                } else {
+                    prev.customThemes
+                }
+                prev.copy(
+                    customPlugins = nextCustoms,
+                    enabledPlugins = prev.enabledPlugins + spec.id,
+                    customThemes = nextThemes,
+                    activeThemeId = theme?.id ?: prev.activeThemeId,
+                )
+            }
+        }
+        return result
+    }
+
+    fun uninstallCustomPlugin(pluginId: String) {
+        val target = uiState.value.settings.customPlugins.firstOrNull { it.id == pluginId }
+        if (target != null) {
+            pluginEngine.removePluginFiles(target)
+        }
+        updateSettings { prev ->
+            val removedThemeId = target?.themeId.orEmpty()
+            prev.copy(
+                customPlugins = prev.customPlugins.filterNot { it.id == pluginId },
+                enabledPlugins = prev.enabledPlugins - pluginId,
+                pluginNotes = prev.pluginNotes - pluginId,
+                pluginGroups = prev.pluginGroups - pluginId,
+                customThemes = if (removedThemeId.isNotBlank()) prev.customThemes.filterNot { it.id == removedThemeId } else prev.customThemes,
+                activeThemeId = if (removedThemeId.isNotBlank() && prev.activeThemeId == removedThemeId) "auto" else prev.activeThemeId,
+            )
+        }
+    }
+
+    suspend fun bridgeInstallToLocalDsh(entry: CommunityPluginEntry): String {
+        return pluginEngine.bridgeInstallToLocalDsh(entry, uiState.value.settings)
+    }
+
+    suspend fun aiSearchMarket(query: String): Result<List<AiPluginRecommendation>> {
+        val s = uiState.value.settings
+        if (pluginEngine.catalogState.value.plugins.isEmpty()) {
+            loadMarketCatalog(forceRefresh = false)
+        }
+        return pluginEngine.aiSearchPlugins(query, s.provider, transport)
+    }
+
+    suspend fun aiRecommendMarket(excludeIds: Set<String> = emptySet()): Result<List<AiPluginRecommendation>> {
+        val s = uiState.value.settings
+        if (pluginEngine.catalogState.value.plugins.isEmpty()) {
+            loadMarketCatalog(forceRefresh = false)
+        }
+        return pluginEngine.aiRecommendPlugins(s, transport, excludeIds)
+    }
+
+    fun exportMarketBackup(): String = pluginEngine.exportBackupJson(uiState.value.settings)
+
+    suspend fun importMarketBackup(rawJson: String): Result<String> {
+        val parsed = pluginEngine.parseBackupJson(rawJson)
+        val payload = parsed.getOrElse { return Result.failure(it) }
+        settingsStore.updateSettings { prev ->
+            val mergedPlugins = LinkedHashMap<String, dev.silkagent.app.core.model.CustomPluginSpec>()
+            prev.customPlugins.forEach { mergedPlugins[it.id] = it }
+            payload.customPlugins.forEach { mergedPlugins[it.id] = it }
+
+            val mergedThemes = LinkedHashMap<String, dev.silkagent.app.core.model.CustomThemePack>()
+            prev.customThemes.forEach { mergedThemes[it.id] = it }
+            payload.customThemes.forEach { mergedThemes[it.id] = it }
+
+            val mergedSources = LinkedHashMap<String, dev.silkagent.app.core.model.MarketIndexSource>()
+            prev.marketSources.forEach { mergedSources[it.id] = it }
+            payload.marketSources.forEach { mergedSources[it.id] = it }
+
+            prev.copy(
+                activeThemeId = payload.activeThemeId.ifBlank { prev.activeThemeId },
+                enabledPlugins = prev.enabledPlugins + payload.enabledPlugins,
+                customPlugins = mergedPlugins.values.toList(),
+                customThemes = mergedThemes.values.toList(),
+                favoritePluginIds = prev.favoritePluginIds + payload.favoritePluginIds,
+                pluginNotes = prev.pluginNotes + payload.pluginNotes,
+                pluginGroups = prev.pluginGroups + payload.pluginGroups,
+                marketSources = mergedSources.values.toList(),
+            )
+        }
+        return Result.success("已合并恢复 ${payload.enabledPlugins.size} 个启用项、${payload.customPlugins.size} 个扩展与 ${payload.favoritePluginIds.size} 个收藏")
+    }
+
+    suspend fun runMarketDiagnostics(): MarketDiagnosticsReport {
+        return pluginEngine.runDiagnostics(uiState.value.settings)
+    }
+
     fun stopGeneration() {
         resolveToolApproval(false)
         streamJob?.cancel()
@@ -461,12 +608,17 @@ class ChatViewModel(
             if (url.isNotEmpty()) executeInlineWebFetchInChat(url)
             return
         }
+        if (prompt.startsWith("/find-plugin ") || prompt == "/find-plugin") {
+            val q = prompt.removePrefix("/find-plugin").trim()
+            executeFindPluginInChat(q.ifBlank { "效率 工具 记忆 主题" })
+            return
+        }
 
         val settings = uiState.value.settings
         val provider = buildEffectiveProvider(settings)
         val isLocal = provider.baseUrl.contains("127.0.0.1") || provider.baseUrl.contains("localhost")
         if (provider.apiKey.isBlank() && !isLocal) {
-            bannerMessage.value = "请先点击这里或右下角模型名，配置中转站 / 反重力 / Codex 的接口密钥"
+            bannerMessage.value = "请先点击这里或右下角模型名，配置中转站 / 反重力 / Codex 的 API Key"
             return
         }
 
@@ -739,16 +891,108 @@ class ChatViewModel(
         }
     }
 
+    private fun executeFindPluginInChat(query: String) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val sid = ensureActiveSession(defaultTitle = "找插件: ${query.take(20)}", now = now)
+            repository.upsertMessage(
+                ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    sessionId = sid,
+                    role = MessageRole.USER,
+                    content = "/find-plugin $query",
+                    createdAt = now,
+                )
+            )
+            val start = System.currentTimeMillis()
+            val catalog = loadMarketCatalog(forceRefresh = false)
+            val settings = uiState.value.settings
+            val isLocal = settings.provider.baseUrl.contains("127.0.0.1") || settings.provider.baseUrl.contains("localhost")
+            val useAi = settings.provider.apiKey.isNotBlank() || isLocal
+
+            val recs = if (useAi && catalog.plugins.isNotEmpty()) {
+                pluginEngine.aiSearchPlugins(query, settings.provider, transport)
+                    .getOrElse {
+                        SilkPluginEngine.preRankCandidates(catalog.plugins, query, limit = 6)
+                            .map { AiPluginRecommendation(it, "关键词与热度匹配") }
+                    }
+            } else {
+                SilkPluginEngine.preRankCandidates(catalog.plugins, query, limit = 6)
+                    .map { AiPluginRecommendation(it, "关键词与热度匹配") }
+            }
+
+            val dur = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            val md = if (recs.isEmpty()) {
+                "在 DSH 社区目录（共 ${catalog.totalCount} 个插件）中暂未找到与「$query」直接匹配的插件。你可以打开右上角 **设置 → 插件市场** 按分类浏览。"
+            } else {
+                buildString {
+                    appendLine("已从社区目录（共 **${catalog.totalCount}** 个插件）为你挑出最匹配的 **${recs.size}** 个插件：")
+                    appendLine()
+                    recs.forEachIndexed { i, rec ->
+                        val p = rec.plugin
+                        val caps = if (p.capabilities.isEmpty()) "无敏感权限" else p.capabilities.joinToString(" · ") { SilkPluginEngine.capabilityLabel(it) }
+                        appendLine("### ${i + 1}. ${p.name} `★${p.stars}` · `${p.adapterBadge.label}`")
+                        appendLine("- **推荐理由**：${rec.reason}")
+                        appendLine("- **简介**：${p.displayDescription}")
+                        appendLine("- **权限扫描**：$caps")
+                        if (p.url.isNotBlank()) appendLine("- **源码**：${p.url}")
+                        if (p.installCommand.isNotBlank()) appendLine("- **安装命令**：`${p.installCommand}`")
+                        appendLine()
+                    }
+                    append("> 提示：打开 **设置 → 插件市场 → 发现** 搜索插件名即可一键直连下载并自动挂载（主题自动编译、Skill 自动注入）。")
+                }
+            }
+
+            val tool = ToolCallItem(
+                id = "find_plugin_$now",
+                name = "插件市场检索 (/find-plugin)",
+                arguments = query,
+                output = "命中 ${recs.size} 个社区插件（目录总数 ${catalog.totalCount}）",
+                status = "done",
+            )
+            repository.upsertMessage(
+                ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    sessionId = sid,
+                    role = MessageRole.ASSISTANT,
+                    content = md,
+                    totalDurationMs = dur,
+                    toolCalls = listOf(tool),
+                    createdAt = System.currentTimeMillis(),
+                )
+            )
+            repository.touchSession(sid, System.currentTimeMillis())
+        }
+    }
+
     private fun buildEffectiveProvider(settings: AppSettings): ProviderConfig {
         val base = settings.provider
-        if (!settings.enabledPlugins.contains(PluginIds.MEMORY_VAULT) || settings.memories.isEmpty()) {
+        val activeMemories = if (settings.enabledPlugins.contains(PluginIds.MEMORY_VAULT)) {
+            settings.memories.take(8)
+        } else {
+            emptyList()
+        }
+        val activeSkills = settings.customPlugins.filter {
+            settings.enabledPlugins.contains(it.id) && it.skillContent.isNotBlank()
+        }.take(6)
+
+        if (activeMemories.isEmpty() && activeSkills.isEmpty()) {
             return base
         }
-        val memBlock = settings.memories.take(8).joinToString("\n") { "- ${it.title}: ${it.content}" }
         val mergedPrompt = buildString {
             append(base.systemPrompt)
-            append("\n\n[本地长期记忆参考]\n")
-            append(memBlock)
+            if (activeMemories.isNotEmpty()) {
+                append("\n\n[本地长期记忆参考]\n")
+                append(activeMemories.joinToString("\n") { "- ${it.title}: ${it.content}" })
+            }
+            if (activeSkills.isNotEmpty()) {
+                append("\n\n[已挂载的扩展 Skill 能力]\n")
+                for (sk in activeSkills) {
+                    appendLine("## ${sk.name} (${sk.slashCommand.ifBlank { sk.id }})")
+                    appendLine(sk.skillContent.take(1200))
+                    appendLine()
+                }
+            }
         }
         return base.copy(systemPrompt = mergedPrompt)
     }
@@ -806,6 +1050,7 @@ class ChatViewModel(
         val attachments: List<ChatAttachment>,
         val approval: PendingToolApproval?,
         val localServices: List<LocalPortService>,
+        val catalog: MarketCatalogState,
     )
 
     companion object {
@@ -819,10 +1064,11 @@ class ChatViewModel(
             transport: AgentTransport,
             privilegeBridge: PrivilegeBridge,
             toolBus: KernelToolBus,
+            pluginEngine: SilkPluginEngine,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return ChatViewModel(kernel, repository, settingsStore, transport, privilegeBridge, toolBus) as T
+                return ChatViewModel(kernel, repository, settingsStore, transport, privilegeBridge, toolBus, pluginEngine) as T
             }
         }
     }
