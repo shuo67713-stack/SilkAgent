@@ -26,3 +26,7 @@
 -keep class * extends androidx.room.RoomDatabase
 -keep @androidx.room.Entity class *
 -dontwarn androidx.room.paging.**
+
+# JGit
+-keep class org.eclipse.jgit.** { *; }
+-dontwarn org.eclipse.jgit.**

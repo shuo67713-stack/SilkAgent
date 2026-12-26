@@ -14,8 +14,8 @@ android {
         applicationId = "dev.silkagent.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.1.0"
+        versionCode = 10
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -60,6 +60,9 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "META-INF/DEPENDENCIES"
+            excludes += "META-INF/NOTICE*"
+            excludes += "META-INF/LICENSE*"
         }
     }
 }
@@ -95,6 +98,9 @@ dependencies {
     // Native Shizuku privilege API (zero overhead when Shizuku is not installed)
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+
+    // Git 全套（JGit 纯 Java，Android 可用）
+    implementation("org.eclipse.jgit:org.eclipse.jgit:6.10.0.202406032230-r")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

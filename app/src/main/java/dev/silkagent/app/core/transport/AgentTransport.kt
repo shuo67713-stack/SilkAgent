@@ -343,6 +343,17 @@ class OpenAiCompatibleTransport(
             ) {
                 put("temperature", config.temperature.toDouble())
             }
+            // 推理强度：仅对已知支持 reasoning_effort 的模型带参，其余不带（避免中转站 400）
+            val effort = config.reasoningEffort.takeIf { it in setOf("low", "medium", "high") }
+            val modelLower = config.model.lowercase()
+            if (effort != null && (
+                    modelLower.startsWith("o1") || modelLower.startsWith("o3") ||
+                        modelLower.startsWith("o4") || modelLower.contains("gpt-5") ||
+                        modelLower.contains("codex")
+                    )
+            ) {
+                put("reasoning_effort", effort)
+            }
             put("messages", messagesJson)
             if (toolsJson != null && toolsJson.isNotEmpty() && !config.model.contains("reasoner", ignoreCase = true)) {
                 put("tools", toolsJson)
@@ -443,6 +454,10 @@ class OpenAiResponsesTransport(
             put("stream", true)
             if (config.systemPrompt.isNotBlank()) {
                 put("instructions", config.systemPrompt)
+            }
+            val effort = config.reasoningEffort.takeIf { it in setOf("low", "medium", "high") }
+            if (effort != null) {
+                put("reasoning", buildJsonObject { put("effort", effort) })
             }
             put("input", inputArray)
         }

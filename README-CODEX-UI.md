@@ -1,10 +1,45 @@
-# SilkCode v0.1 — UI 参考 Codex 的安卓 APP（我们自己的）
+# SilkCode v1.0 — UI 参考 Codex 的安卓 APP（我们自己的）
 
 老大 2026-12-25 定：做一个类似于 Codex 的可安装 APP，UI 参考 Codex，要源码。
 底子是我们自己的 SilkAgent（MIT，Kotlin + Jetpack Compose），clean-room 借 Codex
 的界面布局思路，不抄 AiCode / Sozoro 代码。APP 名 **SilkCode**，包名保持
 `dev.silkagent.app` 不变（改包名要动 Room/DataStore/Shizuku authority 等一串，
 v0.1 先不改；与旧 SilkAgent 同包名，安装是覆盖升级，versionCode 已升到 8）。
+
+## v1.0 全量整合（Codex 有的都得有，一起做）
+
+- **Git 页签**：JGit 克隆/status/diff/分支/提交/推送/pull + GitHub API 提 PR，
+  写操作走审批三档（只读拒绝、请求批准弹确认）。token 只存面板内存。
+- **计划模式**：Composer「计划」开关或 `/plan 目标`，先出计划、批准卡批准后执行。
+- **斜杠命令全量**：/plan /model /approval /diff /files /terminal /new /search
+  /agent /skills /mcp /task /mem /fetch /shell /help，Composer 输入 / 有补全。
+- **Skills**：workspace/.silk/skills/*/SKILL.md 自动扫描，相关技能正文注入系统提示。
+- **MCP**：「平台」页签配置 Streamable HTTP 服务器，发消息前拉工具列表自动挂载，
+  mcp_ 工具走审批闸门。未联调。
+- **子代理**：subagent_run 工具 + /agent 命令，独立子任务返回结论。
+- **联网搜索**：web_search 工具 + /search，DuckDuckGo 免 Key 或自有端点（平台页签配）。
+- **平台页签**：检查点快照/恢复、并行工作区副本/合并、自动化定时（AlarmManager
+  +开机重排，到点通知）、远程 Bridge（ws/wss 配对下发，服务端按契约自备）、
+  MCP/搜索配置。
+- **通知**：任务完成、需要审批发本地通知。**语音**：Composer 麦克风听写回填。
+- versionName 1.0.0 / versionCode 10。未验：MCP 未联调、JGit/语音/通知/自动化
+  真机未验、远程需服务端、云端沙盒为等价替代（Actions/Bridge）。
+
+## v0.2 新增（功能优化）
+
+- **模型文件工具**：`workspace_list` / `workspace_read` / `workspace_write`，限定
+  filesDir/workspace（路径穿越拦截）；write 走审批三档，写入自动生成 unified diff
+  到 `.silkcode/last-change.patch`，Diff 页签优先显示。注意：工具调用目前只有
+  OpenAI 兼容协议带 tools，Responses/Anthropic 协议暂不带（底子现状）。
+- **终端真执行（受限）**：cwd 固定工作区，/system/bin/sh -c，15 秒超时、输出截断、
+  显示退出码；只读拒绝、请求批准弹确认、完全访问直接跑。不做 root、不支持交互式会话。
+- **文件页签可编辑**：编辑保存（同样生成 patch）、新建文件、删除（二次确认）；
+  二进制/>512KB 只预览不可编辑。
+- **推理强度**：Composer「推理·默认/低/中/高」轮换，持久化；Responses 带
+  reasoning.effort，OpenAI 兼容仅对 o1/o3/o4/gpt-5/codex 类模型带 reasoning_effort，
+  Anthropic 暂不带（thinking 待接）。默认不带参。
+- **AGENTS.md**：工作区根目录有 AGENTS.md 就自动拼进系统提示（上限 8000 字），没有跳过。
+- 功能对齐清单见根目录 `CODEX-PARITY.md`。versionName 0.2.0 / versionCode 9。
 
 ## 界面（Codex 式布局）
 
@@ -33,17 +68,15 @@ v0.1 先不改；与旧 SilkAgent 同包名，安装是覆盖升级，versionCod
 - **Diff 页签真解析**：工作区里有 `.patch` / `.diff` 文件就用
   `UnifiedDiffParser` 解析渲染（多文件可切换）；没有则显示空状态说明，
   点「看示例 diff」看一段明确标注的示例。
-- **终端页签是只读信息面板**：显示工作区路径、文件数/总大小、APP 版本、包名、
-  当前审批模式。**v0.1 不在这里执行任意 shell**，命令执行待接审批后的受限通道。
+- **终端页签受限真执行**：见上方 v0.2 新增。
 
 ## 哪些待接（不假装）
 
-- 文件编辑、Git（status/diff/commit/push）、本地 Linux 终端：未接。
-  接口层在 `core/codex/CodexRepositories.kt`，实现待做（JGit 候选）。
-- 远程模式（扫码配对电脑 Bridge 遥控 Codex/Claude Code）：未接，只有模型与接口。
+- 本地 Linux 容器交互式终端：未接（现为受限 sh 执行）。
+- 远程 Bridge 服务端：客户端已接，服务端需按 RemoteBridgeProtocol 契约自备。
 - 工作区导入外部项目（SAF 授权目录）：未接，目前只有 APP 私有目录。
-- 旧版特权终端 UI（`PrivilegeTerminalView`）代码还在仓里，但 v0.1 已从
-  终端页签摘下，不再暴露任意命令入口；用户在对话里手动敲的 `/shell` 斜杠
+- 旧版特权终端 UI（`PrivilegeTerminalView`）代码还在仓里，已从
+  终端页签摘下；用户在对话里手动敲的 `/shell` 斜杠
   指令是既有功能（用户本人触发），不在审批闸门范围内。
 
 ## 不内置 Key / 端点

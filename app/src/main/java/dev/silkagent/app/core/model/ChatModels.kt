@@ -42,6 +42,8 @@ enum class WorkspaceViewTab(
     FILES("文件", null),
     DIFF("Diff", null),
     TERMINAL("终端", null),
+    GIT("Git", null),
+    PLATFORM("平台", null),
     TRAJECTORY("轨迹", null),
     TASKS("任务看板", PluginIds.KANBAN),
     CONTEXT("上下文", PluginIds.CONTEXT_INSIGHT),
@@ -219,6 +221,8 @@ data class ProviderConfig(
     val models: List<String> = emptyList(),
     val systemPrompt: String = "你是 SilkAgent，一个高效、精准、善于拆解任务的原生中文 AI 助手。",
     val temperature: Float = 0.7f,
+    /** 推理强度：""=不带参数（默认），"low"/"medium"/"high"。协议不支持时传输层不带。 */
+    val reasoningEffort: String = "",
 )
 
 @Immutable
@@ -476,6 +480,15 @@ data class AppSettings(
     val sshHosts: List<SshHostConfig> = emptyList(),
     val memories: List<MemoryNote> = emptyList(),
     val discoveredModels: List<String> = emptyList(),
+    /** MCP 服务器列表 JSON（用户自填，含 header 凭据，只存本机）。 */
+    val mcpServersJson: String = "",
+    /** 联网搜索配置 JSON（用户自填端点/Key）。 */
+    val webSearchJson: String = "",
+    /** 远程 Bridge 地址（ws/wss，用户自填）与配对码。 */
+    val bridgeUrl: String = "",
+    val bridgePairingCode: String = "",
+    /** 自动化任务列表 JSON。 */
+    val automationsJson: String = "",
 )
 
 @Immutable

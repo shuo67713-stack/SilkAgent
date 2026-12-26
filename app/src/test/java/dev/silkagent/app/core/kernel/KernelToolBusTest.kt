@@ -42,4 +42,20 @@ class KernelToolBusTest {
         assertFalse(KernelToolBus.isDeniedInMode(httpToolName, AgentPermissionMode.READ_ONLY))
         assertFalse(KernelToolBus.requiresUserApproval(cliToolName, AgentPermissionMode.READ_ONLY))
     }
+
+    @Test
+    fun workspaceWriteIsGatedButListAndReadAreNot() {
+        // workspace_write 是写类：只读拒绝、请求批准弹卡、完全访问放行
+        assertTrue(KernelToolBus.isDeniedInMode("workspace_write", AgentPermissionMode.READ_ONLY))
+        assertTrue(KernelToolBus.requiresUserApproval("workspace_write", AgentPermissionMode.REQUIRE_APPROVAL))
+        assertFalse(KernelToolBus.isDeniedInMode("workspace_write", AgentPermissionMode.FULL_ACCESS))
+        assertFalse(KernelToolBus.requiresUserApproval("workspace_write", AgentPermissionMode.FULL_ACCESS))
+        // list/read 是读类：三档都放行
+        for (mode in AgentPermissionMode.entries) {
+            assertFalse(KernelToolBus.isDeniedInMode("workspace_list", mode))
+            assertFalse(KernelToolBus.isDeniedInMode("workspace_read", mode))
+            assertFalse(KernelToolBus.requiresUserApproval("workspace_list", mode))
+            assertFalse(KernelToolBus.requiresUserApproval("workspace_read", mode))
+        }
+    }
 }

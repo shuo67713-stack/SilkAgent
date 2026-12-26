@@ -41,6 +41,18 @@ import dev.silkagent.app.core.privilege.PrivilegeStatus
 import dev.silkagent.app.core.settings.SettingsStore
 import dev.silkagent.app.core.transport.AgentTransport
 import dev.silkagent.app.core.transport.ConnectionProbeResult
+import dev.silkagent.app.feature.agentx.IntegrationConfig
+import dev.silkagent.app.feature.agentx.PlanModePrompts
+import dev.silkagent.app.feature.agentx.PlanPhase
+import dev.silkagent.app.feature.agentx.PlanState
+import dev.silkagent.app.feature.agentx.SlashCommand
+import dev.silkagent.app.feature.agentx.SlashCommandParser
+import dev.silkagent.app.feature.agentx.SubAgentRunner
+import dev.silkagent.app.feature.agentx.SubAgentTask
+import dev.silkagent.app.feature.agentx.TransportSubAgentLlm
+import dev.silkagent.app.feature.agentx.WebSearchClient
+import dev.silkagent.app.feature.agentx.WorkspaceSkillLoader
+import dev.silkagent.app.feature.platform.SilkNotifications
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -78,6 +90,7 @@ data class ChatUiState(
     val discoveredLocalServices: List<LocalPortService> = emptyList(),
     val marketCatalog: MarketCatalogState = MarketCatalogState(),
     val bannerMessage: String? = null,
+    val planState: PlanState = PlanState.OFF,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -89,6 +102,7 @@ class ChatViewModel(
     private val privilegeBridge: PrivilegeBridge,
     private val toolBus: KernelToolBus,
     private val pluginEngine: SilkPluginEngine,
+    private val notifications: SilkNotifications? = null,
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
@@ -104,6 +118,7 @@ class ChatViewModel(
     private val pendingAttachments = MutableStateFlow<List<ChatAttachment>>(emptyList())
     private val pendingApproval = MutableStateFlow<PendingToolApproval?>(null)
     private val discoveredLocalServices = MutableStateFlow<List<LocalPortService>>(emptyList())
+    private val planState = MutableStateFlow(PlanState.OFF)
 
     private var approvalDeferred: CompletableDeferred<Boolean>? = null
     private var streamJob: Job? = null
@@ -135,8 +150,9 @@ class ChatViewModel(
         pendingApproval,
         discoveredLocalServices,
         pluginEngine.catalogState,
-    ) { atts, appr, locals, catalog ->
-        InteractiveBundle(atts, appr, locals, catalog)
+        planState,
+    ) { atts, appr, locals, catalog, plan ->
+        InteractiveBundle(atts, appr, locals, catalog, plan)
     }
 
     val uiState: StateFlow<ChatUiState> = combine(
@@ -203,6 +219,7 @@ class ChatViewModel(
             discoveredLocalServices = inter.localServices,
             marketCatalog = inter.catalog,
             bannerMessage = banner,
+            planState = inter.plan,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -332,6 +349,37 @@ class ChatViewModel(
         val current = uiState.value.settings.permissionMode
         val next = modes[(modes.indexOf(current) + 1) % modes.size]
         updateSettings { it.copy(permissionMode = next) }
+    }
+
+    // ---------- 计划模式 ----------
+    fun togglePlanMode() {
+        planState.value = if (planState.value.isActive) {
+            bannerMessage.value = "已退出计划模式"
+            PlanState.OFF
+        } else {
+            bannerMessage.value = "计划模式已开：发目标，我先出计划，批准后执行"
+            PlanState(phase = PlanPhase.PLANNING)
+        }
+    }
+
+    fun approvePlan() {
+        val current = planState.value
+        if (current.phase != PlanPhase.AWAITING_APPROVAL) return
+        planState.value = current.approve()
+        sendMessage(PlanModePrompts.executionUserPrompt(planState.value))
+    }
+
+    fun rejectPlan() {
+        planState.value = planState.value.reject()
+        bannerMessage.value = "计划已打回，补充要求后重新发目标"
+    }
+
+    /** 推理强度轮换：默认(不带参) -> 低 -> 中 -> 高 -> 默认。 */
+    fun cycleReasoningEffort() {
+        val options = listOf("", "low", "medium", "high")
+        val current = uiState.value.settings.provider.reasoningEffort
+        val next = options[(options.indexOf(current).coerceAtLeast(0) + 1) % options.size]
+        updateSettings { prev -> prev.copy(provider = prev.provider.copy(reasoningEffort = next)) }
     }
 
     fun selectQuickModel(modelId: String) {
@@ -611,42 +659,133 @@ class ChatViewModel(
     }
 
     fun sendMessage(rawPrompt: String) {
-        val prompt = rawPrompt.trim()
+        var prompt = rawPrompt.trim()
         val attachments = pendingAttachments.value
         if (prompt.isEmpty() && attachments.isEmpty()) return
 
-        // Built-in practical slash commands
-        if (prompt.startsWith("/task ")) {
-            addTask(prompt.removePrefix("/task ").trim())
-            return
+        // 斜杠命令统一分发（SlashCommandParser）
+        when (val cmd = SlashCommandParser.parse(prompt)) {
+            is SlashCommand.NotCommand -> Unit
+            is SlashCommand.Task -> { addTask(cmd.title); return }
+            is SlashCommand.NewTask -> { createNewSession(); return }
+            is SlashCommand.Mem -> {
+                if (cmd.body.isNotEmpty()) addMemoryNote(cmd.body.take(18), cmd.body)
+                return
+            }
+            is SlashCommand.Shell -> {
+                if (cmd.command.isNotEmpty()) executeInlineShellInChat(cmd.command)
+                return
+            }
+            is SlashCommand.Fetch -> {
+                if (cmd.url.isNotEmpty()) executeInlineWebFetchInChat(cmd.url)
+                return
+            }
+            is SlashCommand.FindPlugin -> {
+                executeFindPluginInChat(cmd.query.ifBlank { "效率 工具 记忆 主题" })
+                return
+            }
+            is SlashCommand.Plan -> {
+                if (!cmd.enabled) {
+                    planState.value = PlanState.OFF
+                    bannerMessage.value = "已退出计划模式"
+                    return
+                }
+                if (cmd.goal.isBlank()) {
+                    togglePlanMode()
+                    return
+                }
+                planState.value = PlanState.OFF.start(cmd.goal)
+                prompt = PlanModePrompts.planningUserPrompt(cmd.goal)
+            }
+            is SlashCommand.Model -> {
+                if (cmd.name.isBlank()) {
+                    bannerMessage.value = "当前模型：${uiState.value.settings.provider.model.ifBlank { "未选择" }}（/model 模型名 切换）"
+                } else {
+                    selectQuickModel(cmd.name)
+                    bannerMessage.value = "已切换模型：${cmd.name}"
+                }
+                return
+            }
+            is SlashCommand.Approval -> {
+                val mode = cmd.mode
+                if (mode == null) {
+                    bannerMessage.value = "当前审批模式：${uiState.value.settings.permissionMode.label}（/approval 只读|请求批准|完全访问）"
+                } else {
+                    updateSettings { it.copy(permissionMode = mode) }
+                    bannerMessage.value = "审批模式已切到：${mode.label}"
+                }
+                return
+            }
+            is SlashCommand.Diff -> { activeTab.value = WorkspaceViewTab.DIFF; return }
+            is SlashCommand.Files -> { activeTab.value = WorkspaceViewTab.FILES; return }
+            is SlashCommand.Terminal -> { activeTab.value = WorkspaceViewTab.TERMINAL; return }
+            is SlashCommand.Help -> {
+                postLocalExchange(
+                    prompt,
+                    SlashCommandParser.catalog.joinToString("\n") { "- `${it.usage}` ${it.description}" },
+                )
+                return
+            }
+            is SlashCommand.Skills -> {
+                val skills = runCatching {
+                    WorkspaceSkillLoader(toolBus.workspaceDir).loadAll()
+                }.getOrDefault(emptyList())
+                postLocalExchange(
+                    prompt,
+                    if (skills.isEmpty()) {
+                        "工作区暂无 Skills。把 SKILL.md 放到 workspace/.silk/skills/<名字>/ 下即可自动加载。"
+                    } else {
+                        skills.joinToString("\n") { "- **${it.name}**：${it.description}" }
+                    },
+                )
+                return
+            }
+            is SlashCommand.Mcp -> {
+                val servers = IntegrationConfig.parseMcpServers(uiState.value.settings.mcpServersJson)
+                postLocalExchange(
+                    prompt,
+                    if (servers.isEmpty()) {
+                        "未配置 MCP 服务器。到「平台」页签添加 Streamable HTTP 端点后，工具会自动挂载。"
+                    } else {
+                        servers.joinToString("\n") {
+                            "- ${it.name}：${it.url}（${if (it.enabled) "启用" else "停用"}）"
+                        } + "\n当前已缓存 MCP 工具 ${toolBus.mcpToolCount()} 个。"
+                    },
+                )
+                return
+            }
+            is SlashCommand.Search -> {
+                if (cmd.query.isBlank()) {
+                    bannerMessage.value = "用法：/search 关键词"
+                    return
+                }
+                executeInlineSearchInChat(cmd.query)
+                return
+            }
+            is SlashCommand.Agent -> {
+                if (cmd.task.isBlank()) {
+                    bannerMessage.value = "用法：/agent 子任务描述"
+                    return
+                }
+                executeSubAgentInChat(cmd.task)
+                return
+            }
+            is SlashCommand.Unknown -> {
+                bannerMessage.value = "未知命令 /${cmd.name}，输入 /help 看全部命令"
+                return
+            }
         }
-        if (prompt == "/new") {
-            createNewSession()
-            return
-        }
-        if (prompt.startsWith("/mem ")) {
-            val body = prompt.removePrefix("/mem ").trim()
-            if (body.isNotEmpty()) addMemoryNote(body.take(18), body)
-            return
-        }
-        if (prompt.startsWith("/shell ")) {
-            val cmd = prompt.removePrefix("/shell ").trim()
-            if (cmd.isNotEmpty()) executeInlineShellInChat(cmd)
-            return
-        }
-        if (prompt.startsWith("/fetch ")) {
-            val url = prompt.removePrefix("/fetch ").trim()
-            if (url.isNotEmpty()) executeInlineWebFetchInChat(url)
-            return
-        }
-        if (prompt.startsWith("/find-plugin ") || prompt == "/find-plugin") {
-            val q = prompt.removePrefix("/find-plugin").trim()
-            executeFindPluginInChat(q.ifBlank { "效率 工具 记忆 主题" })
-            return
+
+        // 计划模式已开且本条不是执行指令：按目标出计划
+        if (planState.value.phase == PlanPhase.PLANNING &&
+            planState.value.goal.isBlank() && attachments.isEmpty()
+        ) {
+            planState.value = planState.value.start(prompt)
+            prompt = PlanModePrompts.planningUserPrompt(prompt)
         }
 
         val settings = uiState.value.settings
-        val provider = buildEffectiveProvider(settings)
+        val provider = buildEffectiveProvider(settings, prompt)
         if (provider.baseUrl.isBlank()) {
             bannerMessage.value = "请先点击这里或右下角模型按钮，添加服务商并填写接口地址"
             return
@@ -703,6 +842,7 @@ class ChatViewModel(
 
             // Multi-step Agentic tool loop (up to 4 autonomous tool rounds per user turn)
             val workingHistory = (existing + userMsg).toMutableList()
+            runCatching { toolBus.refreshMcpTools(settings) }
             val toolsJson = toolBus.toOpenAiToolsJson(settings)
 
             for (round in 0 until MAX_AGENT_TOOL_ROUNDS) {
@@ -802,6 +942,11 @@ class ChatViewModel(
                                     arguments = call.arguments,
                                     reason = if (call.name == "shell_exec") "请求批准模式：终端命令需您确认后执行" else "请求批准模式：写操作工具需确认",
                                 )
+                                notifications?.notifyApprovalNeeded(
+                                    notificationId = call.id.hashCode(),
+                                    title = "需要审批：${call.name}",
+                                    body = call.arguments.take(160),
+                                )
                                 deferred.await()
                             }
 
@@ -812,6 +957,14 @@ class ChatViewModel(
                                     settings = settings,
                                     onAddTask = { t -> addTaskInternal(t) },
                                     onAddMemory = { t, c -> addMemoryNote(t, c) },
+                                    onSubAgent = { title, subPrompt ->
+                                        val runner = SubAgentRunner(TransportSubAgentLlm(transport, provider))
+                                        val result = runner.runOne(
+                                            SubAgentTask(title = title, prompt = subPrompt),
+                                        )
+                                        if (result.ok) result.output
+                                        else "子代理失败：${result.error}"
+                                    },
                                 )
                             } else {
                                 "用户拒绝执行工具 ${call.name}"
@@ -846,6 +999,14 @@ class ChatViewModel(
                     liveStreamingMessage.value = null
                     repository.upsertMessage(finished)
                     repository.touchSession(sessionId, System.currentTimeMillis())
+                    if (planState.value.phase == PlanPhase.PLANNING) {
+                        planState.value = planState.value.withPlanText(finished.content)
+                    }
+                    notifications?.notifyTaskCompleted(
+                        notificationId = sessionId.hashCode(),
+                        title = "任务完成",
+                        body = finished.content.take(160).ifBlank { title },
+                    )
                     break
                 } catch (ce: CancellationException) {
                     throw ce
@@ -864,6 +1025,66 @@ class ChatViewModel(
                     break
                 }
             }
+        }
+    }
+
+    /** 本地命令结果直接落会话（不走模型）。 */
+    private fun postLocalExchange(userText: String, assistantText: String) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val sid = ensureActiveSession(defaultTitle = userText.take(28), now = now)
+            repository.upsertMessage(
+                ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    sessionId = sid,
+                    role = MessageRole.USER,
+                    content = userText,
+                    createdAt = now,
+                ),
+            )
+            repository.upsertMessage(
+                ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    sessionId = sid,
+                    role = MessageRole.ASSISTANT,
+                    content = assistantText,
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+            repository.touchSession(sid, System.currentTimeMillis())
+            activeTab.value = WorkspaceViewTab.CHAT
+        }
+    }
+
+    private fun executeInlineSearchInChat(query: String) {
+        viewModelScope.launch {
+            val client = WebSearchClient(
+                IntegrationConfig.parseWebSearch(uiState.value.settings.webSearchJson),
+            )
+            val text = client.search(query).fold(
+                onSuccess = { client.formatForModel(query, it) },
+                onFailure = { "联网搜索失败：${it.message ?: it.javaClass.simpleName}" },
+            )
+            postLocalExchange("/search $query", text)
+        }
+    }
+
+    private fun executeSubAgentInChat(task: String) {
+        val settings = uiState.value.settings
+        val provider = buildEffectiveProvider(settings, task)
+        if (provider.baseUrl.isBlank() || provider.model.isBlank()) {
+            bannerMessage.value = "子代理需要先配置模型接口与模型名"
+            return
+        }
+        viewModelScope.launch {
+            bannerMessage.value = "子代理运行中…"
+            val runner = SubAgentRunner(TransportSubAgentLlm(transport, provider))
+            val result = runner.runOne(SubAgentTask(title = task.take(24), prompt = task))
+            bannerMessage.value = null
+            postLocalExchange(
+                "/agent $task",
+                if (result.ok) result.output else "子代理失败：${result.error}",
+            )
         }
     }
 
@@ -1015,7 +1236,7 @@ class ChatViewModel(
         }
     }
 
-    private fun buildEffectiveProvider(settings: AppSettings): ProviderConfig {
+    private fun buildEffectiveProvider(settings: AppSettings, userPrompt: String = ""): ProviderConfig {
         val base = settings.provider
         val activeMemories = if (settings.enabledPlugins.contains(PluginIds.MEMORY_VAULT)) {
             settings.memories.take(8)
@@ -1025,15 +1246,40 @@ class ChatViewModel(
         val activeSkills = settings.customPlugins.filter {
             settings.enabledPlugins.contains(it.id) && it.skillContent.isNotBlank()
         }.take(6)
+        // 工作区 AGENTS.md 项目指令：存在就拼进系统提示（Codex 式），不存在跳过
+        val agentsMd = toolBus.readAgentsMd()
+        val skillLoader = WorkspaceSkillLoader(toolBus.workspaceDir)
+        val workspaceSkills = runCatching { skillLoader.loadAll() }.getOrDefault(emptyList())
+        val skillsSection = if (workspaceSkills.isEmpty()) "" else {
+            skillLoader.promptSection(
+                workspaceSkills,
+                skillLoader.selectRelevant(userPrompt, workspaceSkills),
+            )
+        }
+        val planSuffix = PlanModePrompts.systemPromptSuffix(planState.value)
 
-        if (activeMemories.isEmpty() && activeSkills.isEmpty()) {
+        if (activeMemories.isEmpty() && activeSkills.isEmpty() && agentsMd == null &&
+            skillsSection.isEmpty() && planSuffix.isBlank()
+        ) {
             return base
         }
         val mergedPrompt = buildString {
             append(base.systemPrompt)
+            if (agentsMd != null) {
+                append("\n\n[工作区 AGENTS.md 项目指令]\n")
+                append(agentsMd)
+            }
             if (activeMemories.isNotEmpty()) {
                 append("\n\n[本地长期记忆参考]\n")
                 append(activeMemories.joinToString("\n") { "- ${it.title}: ${it.content}" })
+            }
+            if (skillsSection.isNotEmpty()) {
+                append("\n\n")
+                append(skillsSection)
+            }
+            if (planSuffix.isNotBlank()) {
+                append("\n\n")
+                append(planSuffix)
             }
             if (activeSkills.isNotEmpty()) {
                 append("\n\n[已挂载的扩展 Skill 能力]\n")
@@ -1101,6 +1347,7 @@ class ChatViewModel(
         val approval: PendingToolApproval?,
         val localServices: List<LocalPortService>,
         val catalog: MarketCatalogState,
+        val plan: PlanState,
     )
 
     companion object {
@@ -1115,10 +1362,11 @@ class ChatViewModel(
             privilegeBridge: PrivilegeBridge,
             toolBus: KernelToolBus,
             pluginEngine: SilkPluginEngine,
+            notifications: SilkNotifications? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return ChatViewModel(kernel, repository, settingsStore, transport, privilegeBridge, toolBus, pluginEngine) as T
+                return ChatViewModel(kernel, repository, settingsStore, transport, privilegeBridge, toolBus, pluginEngine, notifications) as T
             }
         }
     }

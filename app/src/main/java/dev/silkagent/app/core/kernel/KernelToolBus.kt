@@ -1,9 +1,19 @@
 package dev.silkagent.app.core.kernel
 
+import dev.silkagent.app.core.codex.WorkspaceFiles
 import dev.silkagent.app.core.model.AgentPermissionMode
 import dev.silkagent.app.core.model.AppSettings
 import dev.silkagent.app.core.model.PluginIds
 import dev.silkagent.app.core.privilege.PrivilegeBridge
+import dev.silkagent.app.feature.agentx.IntegrationConfig
+import dev.silkagent.app.feature.agentx.McpHttpClient
+import dev.silkagent.app.feature.agentx.McpServerConfig
+import dev.silkagent.app.feature.agentx.WebSearchClient
+import dev.silkagent.app.feature.agentx.isMcpToolName
+import dev.silkagent.app.feature.agentx.mcpToolName
+import dev.silkagent.app.feature.agentx.subAgentToolSpec
+import dev.silkagent.app.feature.agentx.toKernelToolSpec
+import dev.silkagent.app.feature.agentx.webSearchToolSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -21,6 +31,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URLEncoder
@@ -44,14 +55,55 @@ data class KernelToolSpec(
  * Microkernel Agent Tool Bus:
  * - Builds dynamic tool schemas strictly from currently enabled plugins
  * - Enforces permission mode (只读 / 请求批准 / 完全访问)
- * - Executes local tools (web_fetch, device_snapshot, shell_exec, task_add, memory_save)
+ * - Executes local tools (workspace_list/read/write, web_fetch, device_snapshot,
+ *   shell_exec, task_add, memory_save)
  * - Scans local 127.0.0.1 AI engine ports in parallel
  */
 class KernelToolBus(
     private val privilegeBridge: PrivilegeBridge,
+    val workspaceDir: File? = null,
     private val httpClient: OkHttpClient = defaultFetchClient(),
 ) {
+
+    /** 工作区 AGENTS.md 项目指令（不存在/为空返回 null），供系统提示拼装。 */
+    fun readAgentsMd(): String? {
+        val dir = workspaceDir ?: return null
+        val file = WorkspaceFiles.resolve(dir, "AGENTS.md") ?: return null
+        if (!file.isFile) return null
+        val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()?.trim().orEmpty()
+        return text.takeIf { it.isNotEmpty() }?.take(8000)
+    }
     private val json = Json { ignoreUnknownKeys = true }
+
+    // MCP 工具缓存：activeTools 是同步组装，网络拉取在 refreshMcpTools 里做
+    @Volatile
+    private var mcpToolSpecs: List<KernelToolSpec> = emptyList()
+    @Volatile
+    private var mcpRoutes: Map<String, Pair<McpServerConfig, String>> = emptyMap()
+
+    /** 拉取已配置 MCP 服务器的工具列表并缓存；配置为空直接清空，不报错。 */
+    suspend fun refreshMcpTools(settings: AppSettings) {
+        val servers = IntegrationConfig.parseMcpServers(settings.mcpServersJson)
+            .filter { it.enabled }
+        if (servers.isEmpty()) {
+            mcpToolSpecs = emptyList()
+            mcpRoutes = emptyMap()
+            return
+        }
+        val specs = mutableListOf<KernelToolSpec>()
+        val routes = mutableMapOf<String, Pair<McpServerConfig, String>>()
+        for (server in servers) {
+            val tools = McpHttpClient(server).listTools().getOrNull() ?: continue
+            for (tool in tools) {
+                specs += tool.toKernelToolSpec(server)
+                routes[mcpToolName(server.id, tool.name)] = server to tool.name
+            }
+        }
+        mcpToolSpecs = specs
+        mcpRoutes = routes
+    }
+
+    fun mcpToolCount(): Int = mcpToolSpecs.size
 
     fun activeTools(settings: AppSettings): List<KernelToolSpec> {
         val enabled = settings.enabledPlugins
@@ -63,6 +115,59 @@ class KernelToolBus(
             parametersJson = buildJsonObject {
                 put("type", "object")
                 put("properties", buildJsonObject {})
+            },
+            isPrivileged = false,
+        )
+
+        // SilkCode 工作区文件工具：核心功能，不挂插件开关；write 走审批三档闸门
+        list += KernelToolSpec(
+            name = "workspace_list",
+            description = "列出 APP 工作区（filesDir/workspace）的文件树。改代码前先用它看项目结构。path 为空列全部，也可传子目录相对路径。",
+            parametersJson = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("path", buildJsonObject {
+                        put("type", "string")
+                        put("description", "工作区相对子目录路径，可选，例如 src")
+                    })
+                })
+            },
+            isPrivileged = false,
+        )
+        list += KernelToolSpec(
+            name = "workspace_read",
+            description = "读取工作区内一个文本文件的完整内容（超 256KB 截断）。改文件前必须先读。",
+            parametersJson = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("path", buildJsonObject {
+                        put("type", "string")
+                        put("description", "工作区相对路径，例如 src/Main.kt")
+                    })
+                })
+                put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("path")) })
+            },
+            isPrivileged = false,
+        )
+        list += KernelToolSpec(
+            name = "workspace_write",
+            description = "在工作区内新建或覆盖一个文本文件（父目录自动建，单文件上限 1MB）。这是写操作：只读模式会被拒绝，请求批准模式需用户批准。写入后自动生成 unified diff 存到 .silkcode/last-change.patch，用户可在 Diff 页签审查。覆盖已有文件时请传完整新内容，不要传 diff。",
+            parametersJson = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("path", buildJsonObject {
+                        put("type", "string")
+                        put("description", "工作区相对路径，例如 src/Main.kt")
+                    })
+                    put("content", buildJsonObject {
+                        put("type", "string")
+                        put("description", "文件完整文本内容")
+                    })
+                })
+                put("required", buildJsonArray {
+                    add(kotlinx.serialization.json.JsonPrimitive("path"))
+                    add(kotlinx.serialization.json.JsonPrimitive("content"))
+                })
             },
             isPrivileged = false,
         )
@@ -143,6 +248,12 @@ class KernelToolBus(
             )
         }
 
+        // 联网搜索 + 子代理（核心工具，不挂插件开关）
+        list += webSearchToolSpec()
+        list += subAgentToolSpec()
+        // MCP 工具（refreshMcpTools 缓存；未配置时为空）
+        list += mcpToolSpecs
+
         // Dynamically mount installed community/custom HTTP & CLI tools!
         for (custom in settings.customPlugins) {
             if (!enabled.contains(custom.id)) continue
@@ -199,6 +310,7 @@ class KernelToolBus(
         settings: AppSettings,
         onAddTask: suspend (String) -> Unit,
         onAddMemory: suspend (String, String) -> Unit,
+        onSubAgent: (suspend (title: String, prompt: String) -> String)? = null,
     ): String {
         val argsObj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
         return when (name) {
@@ -207,6 +319,63 @@ class KernelToolBus(
                 val priv = privilegeBridge.probeStatus(settings.privilegeMode)
                 val ports = if (snap.openLocalPorts.isEmpty()) "无" else snap.openLocalPorts.joinToString(", ")
                 "设备：${snap.modelName} | 系统：${snap.androidVersion} | 架构：${snap.abi} | 电量：${snap.batteryPercent}% | 内存：${snap.ramUsedMb}/${snap.ramTotalMb}MB | 可用存储：${String.format(Locale.US, "%.1f", snap.storageFreeGb)}GB | 权限通道：${priv.activeChannelLabel} | 本机开放端口：$ports"
+            }
+
+            "workspace_list" -> {
+                val dir = workspaceDir
+                if (dir == null) {
+                    "工作区未初始化"
+                } else {
+                    val path = argsObj?.get("path")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    withContext(Dispatchers.IO) { WorkspaceFiles.listText(dir, path) }
+                }
+            }
+
+            "workspace_read" -> {
+                val dir = workspaceDir
+                val path = argsObj?.get("path")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                when {
+                    dir == null -> "工作区未初始化"
+                    path.isEmpty() -> "缺少 path 参数"
+                    else -> withContext(Dispatchers.IO) { WorkspaceFiles.readText(dir, path) }
+                }
+            }
+
+            "workspace_write" -> {
+                val dir = workspaceDir
+                val path = argsObj?.get("path")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val content = argsObj?.get("content")?.jsonPrimitive?.contentOrNull
+                when {
+                    dir == null -> "工作区未初始化"
+                    path.isEmpty() -> "缺少 path 参数"
+                    content == null -> "缺少 content 参数"
+                    else -> withContext(Dispatchers.IO) {
+                        WorkspaceFiles.writeWithPatch(dir, path, content).message
+                    }
+                }
+            }
+
+            "web_search" -> {
+                val query = argsObj?.get("query")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (query.isEmpty()) {
+                    "缺少 query 参数"
+                } else {
+                    val client = WebSearchClient(IntegrationConfig.parseWebSearch(settings.webSearchJson))
+                    client.search(query).fold(
+                        onSuccess = { client.formatForModel(query, it) },
+                        onFailure = { "联网搜索失败：${it.message ?: it.javaClass.simpleName}" },
+                    )
+                }
+            }
+
+            "subagent_run" -> {
+                val prompt = argsObj?.get("prompt")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val title = argsObj?.get("title")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                when {
+                    prompt.isEmpty() -> "缺少 prompt 参数"
+                    onSubAgent == null -> "子代理未接线（无可用模型通道）"
+                    else -> onSubAgent(title.ifBlank { "子任务" }, prompt)
+                }
             }
 
             "web_fetch" -> {
@@ -246,6 +415,17 @@ class KernelToolBus(
             }
 
             else -> {
+                if (isMcpToolName(name)) {
+                    val route = mcpRoutes[name]
+                        ?: return "MCP 工具 $name 未找到（服务器未配置或工具列表未刷新）"
+                    val (server, toolName) = route
+                    return McpHttpClient(server).callTool(toolName, argumentsJson).fold(
+                        onSuccess = { r ->
+                            if (r.isError) "MCP 工具返回错误：${r.contentText}" else r.contentText
+                        },
+                        onFailure = { "MCP 调用失败：${it.message ?: it.javaClass.simpleName}" },
+                    )
+                }
                 val matchedCustom = settings.customPlugins.firstOrNull {
                     settings.enabledPlugins.contains(it.id) &&
                         pluginToolName(it.id, isCli = it.shellCommandTemplate.isNotBlank()) == name
@@ -356,10 +536,13 @@ class KernelToolBus(
 
         /** 写类工具：改设备/文件/记忆/任务，或执行命令。读类工具不在此列。 */
         fun isWriteTool(toolName: String): Boolean =
-            toolName == "shell_exec" ||
+            toolName == "workspace_write" ||
+                toolName == "shell_exec" ||
                 toolName == "task_add" ||
                 toolName == "memory_save" ||
-                toolName.startsWith("plugin_cli_")
+                toolName.startsWith("plugin_cli_") ||
+                toolName.startsWith("mcp_") ||
+                toolName == "subagent_run"
 
         /** 只读模式直接拒绝写类工具（不弹审批卡）；其余模式不拒绝。 */
         fun isDeniedInMode(toolName: String, mode: AgentPermissionMode): Boolean =

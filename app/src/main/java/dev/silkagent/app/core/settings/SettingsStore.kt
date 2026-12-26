@@ -54,6 +54,7 @@ class SettingsStore(private val context: Context) {
         val PROVIDER_MODELS_JSON = stringPreferencesKey("provider_models_json")
         val SYSTEM_PROMPT = stringPreferencesKey("provider_system_prompt")
         val TEMPERATURE = floatPreferencesKey("provider_temperature")
+        val REASONING_EFFORT = stringPreferencesKey("provider_reasoning_effort")
         val ACTIVE_CHANNEL_ID = stringPreferencesKey("active_channel_id")
         val SAVED_CHANNELS_JSON = stringPreferencesKey("saved_channels_json")
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -78,6 +79,11 @@ class SettingsStore(private val context: Context) {
         val SSH_HOSTS_JSON = stringPreferencesKey("ssh_hosts_json")
         val MEMORIES_JSON = stringPreferencesKey("memories_json")
         val DISCOVERED_MODELS_JSON = stringPreferencesKey("discovered_models_json")
+        val MCP_SERVERS_JSON = stringPreferencesKey("mcp_servers_json")
+        val WEB_SEARCH_JSON = stringPreferencesKey("web_search_json")
+        val BRIDGE_URL = stringPreferencesKey("bridge_url")
+        val BRIDGE_PAIRING_CODE = stringPreferencesKey("bridge_pairing_code")
+        val AUTOMATIONS_JSON = stringPreferencesKey("automations_json")
     }
 
     val settingsFlow: Flow<AppSettings> = context.silkDataStore.data.map { prefs ->
@@ -98,6 +104,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.PROVIDER_MODELS_JSON] = json.encodeToString(ModelCatalogHelper.cleanModelList(next.provider.models))
             prefs[Keys.SYSTEM_PROMPT] = next.provider.systemPrompt
             prefs[Keys.TEMPERATURE] = next.provider.temperature.coerceIn(0f, 2f)
+            prefs[Keys.REASONING_EFFORT] = next.provider.reasoningEffort
             prefs[Keys.ACTIVE_CHANNEL_ID] = next.activeChannelId
             prefs[Keys.SAVED_CHANNELS_JSON] = json.encodeToString(next.savedChannels)
             prefs[Keys.THEME_MODE] = next.themeMode.name
@@ -122,6 +129,11 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.SSH_HOSTS_JSON] = json.encodeToString(next.sshHosts)
             prefs[Keys.MEMORIES_JSON] = json.encodeToString(next.memories)
             prefs[Keys.DISCOVERED_MODELS_JSON] = json.encodeToString(next.discoveredModels)
+            prefs[Keys.MCP_SERVERS_JSON] = next.mcpServersJson
+            prefs[Keys.WEB_SEARCH_JSON] = next.webSearchJson
+            prefs[Keys.BRIDGE_URL] = next.bridgeUrl.trim()
+            prefs[Keys.BRIDGE_PAIRING_CODE] = next.bridgePairingCode
+            prefs[Keys.AUTOMATIONS_JSON] = next.automationsJson
         }
     }
 
@@ -218,6 +230,8 @@ class SettingsStore(private val context: Context) {
                 systemPrompt = prefs[Keys.SYSTEM_PROMPT]
                     ?: "你是 SilkCode，一个高效、精准、善于拆解任务的原生中文 AI 助手。",
                 temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
+                reasoningEffort = prefs[Keys.REASONING_EFFORT]
+                    ?.takeIf { it in setOf("low", "medium", "high") } ?: "",
             ),
             activeChannelId = prefs[Keys.ACTIVE_CHANNEL_ID] ?: "",
             savedChannels = savedChannels,
@@ -243,6 +257,11 @@ class SettingsStore(private val context: Context) {
             sshHosts = sshHosts,
             memories = memories,
             discoveredModels = discoveredModels,
+            mcpServersJson = prefs[Keys.MCP_SERVERS_JSON] ?: "",
+            webSearchJson = prefs[Keys.WEB_SEARCH_JSON] ?: "",
+            bridgeUrl = prefs[Keys.BRIDGE_URL] ?: "",
+            bridgePairingCode = prefs[Keys.BRIDGE_PAIRING_CODE] ?: "",
+            automationsJson = prefs[Keys.AUTOMATIONS_JSON] ?: "",
         )
     }
 }

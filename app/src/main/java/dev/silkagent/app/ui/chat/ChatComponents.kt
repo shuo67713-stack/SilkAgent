@@ -60,6 +60,14 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Mic
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import dev.silkagent.app.feature.agentx.SlashCommandParser
+import dev.silkagent.app.feature.platform.VoiceInputController
+import dev.silkagent.app.feature.platform.VoiceInputState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -931,10 +939,14 @@ fun SilkComposer(
     onPickFile: () -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
     onCyclePermission: () -> Unit,
+    reasoningEffort: String = "",
+    onCycleReasoningEffort: () -> Unit = {},
     onSelectModelFromGroup: (channelId: String, config: ProviderConfig, modelId: String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenMarketplace: () -> Unit,
     onOpenTasks: () -> Unit,
+    planActive: Boolean = false,
+    onTogglePlan: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSilkPalette.current
@@ -952,14 +964,36 @@ fun SilkComposer(
     var showPlusMenu by remember { mutableStateOf(false) }
     val totalModels = remember(modelGroups) { modelGroups.sumOf { it.models.size } }
     val slashCommands = remember {
-        listOf(
-            "/find-plugin " to "AI 检索 16,000+ 社区插件与主题",
-            "/task " to "添加任务到看板",
-            "/shell " to "执行 Root/Shizuku 终端命令",
-            "/fetch " to "读取并总结网页正文",
-            "/mem " to "写入本地长期记忆",
-            "/new" to "开启全新对话",
+        SlashCommandParser.catalog.map { spec ->
+            val insert = if (spec.usage.contains(" ")) "/${spec.name} " else "/${spec.name}"
+            insert to spec.description
+        }
+    }
+    // 语音输入：识别文本追加进输入框
+    val composerContext = LocalContext.current
+    var voiceState by remember { mutableStateOf(VoiceInputState.IDLE) }
+    val voiceController = remember {
+        VoiceInputController(
+            context = composerContext,
+            onResult = { text ->
+                if (text.isNotBlank()) {
+                    val current = textFieldState.text.toString()
+                    val sep = if (current.isEmpty() || current.endsWith(" ")) "" else " "
+                    textFieldState.edit {
+                        replace(length, length, sep + text)
+                    }
+                }
+            },
+            onStateChanged = { voiceState = it },
         )
+    }
+    DisposableEffect(voiceController) {
+        onDispose { voiceController.destroy() }
+    }
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) voiceController.start()
     }
 
     Column(
@@ -1186,6 +1220,86 @@ fun SilkComposer(
                                 contentDescription = null,
                                 tint = palette.textMuted,
                                 modifier = Modifier.size(13.5.dp),
+                            )
+                        }
+
+                        // 推理强度轮换 chip：默认(不带参)/低/中/高
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onCycleReasoningEffort)
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = when (reasoningEffort) {
+                                    "low" -> "推理·低"
+                                    "medium" -> "推理·中"
+                                    "high" -> "推理·高"
+                                    else -> "推理·默认"
+                                },
+                                color = palette.textSecondary,
+                                fontSize = 12.sp,
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "切换推理强度",
+                                tint = palette.textMuted,
+                                modifier = Modifier.size(13.5.dp),
+                            )
+                        }
+
+                        // 计划模式开关
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (planActive) palette.accentSoft else Color.Transparent)
+                                .clickable(onClick = onTogglePlan)
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Checklist,
+                                contentDescription = "计划模式",
+                                tint = if (planActive) palette.accent else palette.textSecondary,
+                                modifier = Modifier.size(13.5.dp),
+                            )
+                            Text(
+                                text = if (planActive) "计划·开" else "计划",
+                                color = if (planActive) palette.accent else palette.textSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+
+                        // 语音输入
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    if (voiceState == VoiceInputState.LISTENING) {
+                                        voiceController.stop()
+                                    } else if (voiceController.hasMicPermission()) {
+                                        voiceController.start()
+                                    } else {
+                                        micPermissionLauncher.launch(
+                                            android.Manifest.permission.RECORD_AUDIO,
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = "语音输入",
+                                tint = if (voiceState == VoiceInputState.LISTENING) {
+                                    palette.danger
+                                } else {
+                                    palette.textSecondary
+                                },
+                                modifier = Modifier.size(15.dp),
                             )
                         }
                     }

@@ -94,7 +94,13 @@ import dev.silkagent.app.ui.chat.SilkComposer
 import dev.silkagent.app.ui.chat.ToolApprovalDock
 import dev.silkagent.app.ui.codex.CodexDiffPanel
 import dev.silkagent.app.ui.codex.CodexFilesPanel
-import dev.silkagent.app.ui.codex.CodexTerminalInfoPanel
+import dev.silkagent.app.ui.codex.CodexTerminalPanel
+import dev.silkagent.app.ui.codex.PlatformPanel
+import dev.silkagent.app.feature.agentx.PlanPhase
+import dev.silkagent.app.feature.git.GitPanel
+import android.content.Intent
+import android.net.Uri
+import java.io.File
 import dev.silkagent.app.ui.market.PluginMarketCallbacks
 import dev.silkagent.app.ui.motion.LocalSilkMotionEnabled
 import dev.silkagent.app.ui.motion.ProvideSilkMotion
@@ -131,6 +137,7 @@ class MainActivity : ComponentActivity() {
                     privilegeBridge = app.privilegeBridge,
                     toolBus = app.toolBus,
                     pluginEngine = app.pluginEngine,
+                    notifications = app.notifications,
                 )
             )
             val state by vm.uiState.collectAsStateWithLifecycle()
@@ -175,6 +182,7 @@ class MainActivity : ComponentActivity() {
                         onToggleTask = vm::toggleTask,
                         onDeleteTask = vm::deleteTask,
                         onCyclePermission = vm::cyclePermissionMode,
+                        onCycleReasoningEffort = vm::cycleReasoningEffort,
                         onSelectModelFromGroup = vm::selectModelFromGroup,
                         onDismissBanner = vm::dismissBanner,
                         onUpdateSettings = vm::updateSettings,
@@ -188,6 +196,9 @@ class MainActivity : ComponentActivity() {
                         onRunSsh = vm::runSshCommand,
                         onAddMemory = vm::addMemoryNote,
                         onDeleteMemory = vm::deleteMemoryNote,
+                        onTogglePlan = vm::togglePlanMode,
+                        onApprovePlan = vm::approvePlan,
+                        onRejectPlan = vm::rejectPlan,
                     )
                 }
             }
@@ -227,6 +238,7 @@ private fun SilkAgentRoot(
     onToggleTask: (SessionTaskItem) -> Unit,
     onDeleteTask: (String) -> Unit,
     onCyclePermission: () -> Unit,
+    onCycleReasoningEffort: () -> Unit,
     onSelectModelFromGroup: (String, ProviderConfig, String) -> Unit,
     onDismissBanner: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
@@ -240,10 +252,21 @@ private fun SilkAgentRoot(
     onRunSsh: (SshHostConfig, String) -> Unit,
     onAddMemory: (String, String) -> Unit,
     onDeleteMemory: (String) -> Unit,
+    onTogglePlan: () -> Unit = {},
+    onApprovePlan: () -> Unit = {},
+    onRejectPlan: () -> Unit = {},
 ) {
     val palette = LocalSilkPalette.current
     val motionEnabled = LocalSilkMotionEnabled.current
     val context = LocalContext.current
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     var showSettings by remember { mutableStateOf(false) }
     var settingsTargetSection by remember { mutableStateOf(SettingsSection.OVERVIEW) }
     var desktopSidebarOpen by remember { mutableStateOf(true) }
@@ -462,6 +485,7 @@ private fun SilkAgentRoot(
                         onToggleTask = onToggleTask,
                         onDeleteTask = onDeleteTask,
                         onCyclePermission = onCyclePermission,
+                        onCycleReasoningEffort = onCycleReasoningEffort,
                         onSelectModelFromGroup = onSelectModelFromGroup,
                         onDismissBanner = onDismissBanner,
                         onUpdateSettings = onUpdateSettings,
@@ -475,6 +499,9 @@ private fun SilkAgentRoot(
                         onAddMemory = onAddMemory,
                         onDeleteMemory = onDeleteMemory,
                         onToast = ::showToast,
+                        onTogglePlan = onTogglePlan,
+                        onApprovePlan = onApprovePlan,
+                        onRejectPlan = onRejectPlan,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                 }
@@ -522,6 +549,7 @@ private fun SilkAgentRoot(
                         onToggleTask = onToggleTask,
                         onDeleteTask = onDeleteTask,
                         onCyclePermission = onCyclePermission,
+                        onCycleReasoningEffort = onCycleReasoningEffort,
                         onSelectModelFromGroup = onSelectModelFromGroup,
                         onDismissBanner = onDismissBanner,
                         onUpdateSettings = onUpdateSettings,
@@ -535,6 +563,9 @@ private fun SilkAgentRoot(
                         onAddMemory = onAddMemory,
                         onDeleteMemory = onDeleteMemory,
                         onToast = ::showToast,
+                        onTogglePlan = onTogglePlan,
+                        onApprovePlan = onApprovePlan,
+                        onRejectPlan = onRejectPlan,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
@@ -706,6 +737,7 @@ private fun ChatWorkspacePane(
     onToggleTask: (SessionTaskItem) -> Unit,
     onDeleteTask: (String) -> Unit,
     onCyclePermission: () -> Unit,
+    onCycleReasoningEffort: () -> Unit,
     onSelectModelFromGroup: (String, ProviderConfig, String) -> Unit,
     onDismissBanner: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
@@ -716,6 +748,9 @@ private fun ChatWorkspacePane(
     onAddMemory: (String, String) -> Unit,
     onDeleteMemory: (String) -> Unit,
     onToast: (String) -> Unit,
+    onTogglePlan: () -> Unit = {},
+    onApprovePlan: () -> Unit = {},
+    onRejectPlan: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSilkPalette.current
@@ -946,6 +981,45 @@ private fun ChatWorkspacePane(
                             )
                         }
 
+                        if (state.planState.phase == PlanPhase.AWAITING_APPROVAL) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = palette.settingsCard,
+                                border = BorderStroke(1.dp, palette.settingsCardBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Text(
+                                        text = "计划待批准：${state.planState.goal}",
+                                        color = palette.textPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    for ((index, step) in state.planState.steps.withIndex()) {
+                                        Text(
+                                            text = "${index + 1}. ${step.title}",
+                                            color = palette.textSecondary,
+                                            fontSize = 12.5.sp,
+                                            modifier = Modifier.padding(top = 4.dp),
+                                        )
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(top = 8.dp),
+                                    ) {
+                                        TextButton(onClick = onApprovePlan) {
+                                            Text("批准并执行", color = palette.accent, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        TextButton(onClick = onRejectPlan) {
+                                            Text("打回改计划", color = palette.textSecondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         SilkComposer(
                             isStreaming = state.isStreaming,
                             modelBadge = state.settings.provider.model,
@@ -959,9 +1033,13 @@ private fun ChatWorkspacePane(
                             onPickFile = onPickFile,
                             onRemoveAttachment = onRemoveAttachment,
                             onCyclePermission = onCyclePermission,
+                            reasoningEffort = state.settings.provider.reasoningEffort,
+                            onCycleReasoningEffort = onCycleReasoningEffort,
                             onSelectModelFromGroup = onSelectModelFromGroup,
                             onOpenSettings = onOpenSettings,
                             onOpenMarketplace = onOpenMarketplace,
+                            planActive = state.planState.isActive,
+                            onTogglePlan = onTogglePlan,
                             onOpenTasks = {
                                 prevTabOrdinal = state.activeTab.ordinal
                                 if (state.settings.enabledPlugins.contains(PluginIds.KANBAN)) {
@@ -980,6 +1058,31 @@ private fun ChatWorkspacePane(
 
                 WorkspaceViewTab.DIFF -> {
                     CodexDiffPanel(modifier = Modifier.fillMaxSize())
+                }
+
+                WorkspaceViewTab.GIT -> {
+                    val gitContext = LocalContext.current
+                    GitPanel(
+                        workspaceDir = File(gitContext.filesDir, "workspace"),
+                        approvalMode = state.settings.permissionMode,
+                        modifier = Modifier.fillMaxSize(),
+                        onOpenUrl = { url ->
+                            runCatching {
+                                gitContext.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(url)),
+                                )
+                            }
+                        },
+                    )
+                }
+
+                WorkspaceViewTab.PLATFORM -> {
+                    PlatformPanel(
+                        settings = state.settings,
+                        onUpdateSettings = onUpdateSettings,
+                        onToast = onToast,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
 
                 WorkspaceViewTab.TRAJECTORY -> {
@@ -1028,9 +1131,9 @@ private fun ChatWorkspacePane(
                 }
 
                 WorkspaceViewTab.TERMINAL -> {
-                    // SilkCode v0.1：终端页签只读信息面板，不执行任意 shell（待接审批后受限通道）
-                    CodexTerminalInfoPanel(
-                        approvalModeLabel = state.settings.permissionMode.label,
+                    // SilkCode v0.2：终端页签受限真执行（审批模式联动）
+                    CodexTerminalPanel(
+                        approvalMode = state.settings.permissionMode,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
