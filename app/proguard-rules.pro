@@ -30,3 +30,6 @@
 # JGit
 -keep class org.eclipse.jgit.** { *; }
 -dontwarn org.eclipse.jgit.**
+# slf4j (JGit transitive dep; no binding shipped, NOP logger at runtime)
+-dontwarn org.slf4j.impl.StaticLoggerBinder
+-dontwarn org.slf4j.**
