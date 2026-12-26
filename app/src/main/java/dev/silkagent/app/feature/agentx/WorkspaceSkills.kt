@@ -102,7 +102,7 @@ class WorkspaceSkillLoader(
     private val maxFileBytes: Long = 64 * 1024,
 ) {
 
-    /** 扫描 .silk/skills/*/SKILL.md，按目录名排序。目录不存在返回空表。 */
+    /** 扫描 .silk/skills 下各子目录的 SKILL.md，按目录名排序。目录不存在返回空表。 */
     fun loadAll(): List<WorkspaceSkill> {
         val root = workspaceDir ?: return emptyList()
         val skillsRoot = File(root, ".silk/skills")
