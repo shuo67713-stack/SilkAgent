@@ -14,9 +14,9 @@ import androidx.compose.runtime.Immutable
 
 /** Agent 对工作区的写权限档位。默认应为 [REQUIRE_APPROVAL]。 */
 enum class ApprovalMode(val label: String, val desc: String) {
-    READ_ONLY("只读", "只能看文件和 diff，任何写操作直接拒绝"),
-    REQUIRE_APPROVAL("需审批", "写文件 / 跑命令 / 提交推送前，先弹审批卡"),
-    AUTO("自动", "写操作直接执行，事后在轨迹里可查可回滚"),
+    READ_ONLY("只读", "只能看文件和 diff，写类工具直接拒绝（工具层已生效）"),
+    REQUIRE_APPROVAL("请求批准", "写文件 / 跑命令 / 提交推送前，先弹审批卡（默认）"),
+    AUTO("完全访问", "写操作直接执行，事后在轨迹里可查"),
 }
 
 enum class GitChangeKind(val label: String, val symbol: String) {

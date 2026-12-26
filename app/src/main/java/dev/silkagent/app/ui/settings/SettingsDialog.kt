@@ -2290,7 +2290,7 @@ private fun AboutSection(onToast: (String) -> Unit) {
                 }
             }
             Column {
-                Text("SilkAgent v${BuildConfig.VERSION_NAME}", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("SilkCode v${BuildConfig.VERSION_NAME}", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Text("Kotlin + Jetpack Compose · 120Hz 原生架构 · MIT 开源", color = palette.textSecondary, fontSize = 12.sp)
             }
         }
@@ -4131,7 +4131,7 @@ private fun QuickStartGuideDialog(onDismiss: () -> Unit) {
                 Text("1. 接入中转站 / 反重力 / Codex：在「模型 → 服务商」点「+ 添加服务商」，填好地址与密钥即可测速并拉取全部模型。", fontSize = 13.sp, lineHeight = 19.sp)
                 Text("2. 按需挂载插件：在「插件市场」自由开关 上下文洞察、任务看板、SSH 远程工作区、Root/Shizuku 特权终端、长期记忆库 与 网页读取。", fontSize = 13.sp, lineHeight = 19.sp)
                 Text("3. 多模态与快捷指令：点输入框左下角「+」附加图片或代码文件；输入 `/` 自动弹出快捷指令菜单。", fontSize = 13.sp, lineHeight = 19.sp)
-                Text("4. 特权工具闭环：在「内核与权限」接入 Root 或 Shizuku，切换 创造/完全权限 即可让智能体自动调用设备与终端工具。", fontSize = 13.sp, lineHeight = 19.sp)
+                Text("4. 特权工具闭环：在「内核与权限」接入 Root 或 Shizuku，切换 请求批准/完全访问 即可让智能体自动调用设备与终端工具。", fontSize = 13.sp, lineHeight = 19.sp)
             }
         },
         confirmButton = {

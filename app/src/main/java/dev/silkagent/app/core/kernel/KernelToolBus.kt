@@ -43,7 +43,7 @@ data class KernelToolSpec(
 /**
  * Microkernel Agent Tool Bus:
  * - Builds dynamic tool schemas strictly from currently enabled plugins
- * - Enforces permission mode (标准模式 / 创造模式 / 完全权限)
+ * - Enforces permission mode (只读 / 请求批准 / 完全访问)
  * - Executes local tools (web_fetch, device_snapshot, shell_exec, task_add, memory_save)
  * - Scans local 127.0.0.1 AI engine ports in parallel
  */
@@ -189,6 +189,9 @@ class KernelToolBus(
 
     fun requiresUserApproval(toolName: String, mode: AgentPermissionMode): Boolean =
         Companion.requiresUserApproval(toolName, mode)
+
+    fun isDeniedInMode(toolName: String, mode: AgentPermissionMode): Boolean =
+        Companion.isDeniedInMode(toolName, mode)
 
     suspend fun executeTool(
         name: String,
@@ -351,14 +354,20 @@ class KernelToolBus(
             return if (isCli) "plugin_cli_$clean" else "plugin_http_$clean"
         }
 
-        fun requiresUserApproval(toolName: String, mode: AgentPermissionMode): Boolean {
-            val privileged = toolName == "shell_exec" || toolName.startsWith("plugin_cli_")
-            return when (mode) {
-                AgentPermissionMode.FULL -> false
-                AgentPermissionMode.CREATOR -> privileged
-                AgentPermissionMode.STANDARD -> true
-            }
-        }
+        /** 写类工具：改设备/文件/记忆/任务，或执行命令。读类工具不在此列。 */
+        fun isWriteTool(toolName: String): Boolean =
+            toolName == "shell_exec" ||
+                toolName == "task_add" ||
+                toolName == "memory_save" ||
+                toolName.startsWith("plugin_cli_")
+
+        /** 只读模式直接拒绝写类工具（不弹审批卡）；其余模式不拒绝。 */
+        fun isDeniedInMode(toolName: String, mode: AgentPermissionMode): Boolean =
+            mode == AgentPermissionMode.READ_ONLY && isWriteTool(toolName)
+
+        /** 请求批准模式对写类工具弹审批卡；只读已拒绝、完全访问不拦截。 */
+        fun requiresUserApproval(toolName: String, mode: AgentPermissionMode): Boolean =
+            mode == AgentPermissionMode.REQUIRE_APPROVAL && isWriteTool(toolName)
 
         private val SCRIPT_STYLE_REGEX = Regex("<(script|style|noscript|svg)[^>]*>[\\s\\S]*?</\\1>", RegexOption.IGNORE_CASE)
         private val TAG_REGEX = Regex("<[^>]+>")

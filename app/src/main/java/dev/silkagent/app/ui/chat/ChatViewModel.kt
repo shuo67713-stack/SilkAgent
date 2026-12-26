@@ -779,6 +779,17 @@ class ChatViewModel(
                         val resultSummary = StringBuilder()
 
                         for ((_, call) in toolsMap) {
+                            // 只读模式：写类工具直接拒绝，不弹审批卡、不执行
+                            if (toolBus.isDeniedInMode(call.name, settings.permissionMode)) {
+                                val deniedCall = call.copy(
+                                    output = "只读模式已拒绝写操作工具 ${call.name}（切换到请求批准或完全访问后可执行）",
+                                    status = "denied",
+                                )
+                                executedTools += deniedCall
+                                toolsMap[call.id] = deniedCall
+                                resultSummary.appendLine("[工具 ${call.name} 被只读模式拒绝]\n${deniedCall.output}\n")
+                                continue
+                            }
                             val needsApproval = toolBus.requiresUserApproval(call.name, settings.permissionMode)
                             val approved = if (!needsApproval) {
                                 true
@@ -789,7 +800,7 @@ class ChatViewModel(
                                     callId = call.id,
                                     toolName = call.name,
                                     arguments = call.arguments,
-                                    reason = if (call.name == "shell_exec") "特权终端命令需您确认后执行" else "标准模式下工具调用需确认",
+                                    reason = if (call.name == "shell_exec") "请求批准模式：终端命令需您确认后执行" else "请求批准模式：写操作工具需确认",
                                 )
                                 deferred.await()
                             }

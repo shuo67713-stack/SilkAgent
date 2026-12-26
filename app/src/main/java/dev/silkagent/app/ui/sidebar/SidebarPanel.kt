@@ -122,7 +122,7 @@ fun SidebarPanel(
             shape = RoundedCornerShape(16.dp),
             title = {
                 Text(
-                    text = "新建工作区",
+                    text = "新建项目",
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -131,7 +131,7 @@ fun SidebarPanel(
                 OutlinedTextField(
                     value = newWorkspaceName,
                     onValueChange = { newWorkspaceName = it },
-                    label = { Text("工作区名称", fontSize = 12.sp) },
+                    label = { Text("项目名称", fontSize = 12.sp) },
                     placeholder = { Text("例如：研发项目 / 日常助手", color = palette.textMuted, fontSize = 13.sp) },
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
@@ -197,7 +197,7 @@ fun SidebarPanel(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = "SilkAgent",
+                    text = "SilkCode",
                     color = palette.textPrimary,
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -208,7 +208,7 @@ fun SidebarPanel(
                     color = palette.settingsNavActiveBg,
                 ) {
                     Text(
-                        text = "120Hz",
+                        text = "v0.1",
                         color = palette.settingsNavActiveIcon,
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -252,7 +252,7 @@ fun SidebarPanel(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "新建会话",
+                    text = "新建任务",
                     color = palette.textPrimary,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
@@ -335,7 +335,7 @@ fun SidebarPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "工作区",
+                text = "项目",
                 color = palette.textMuted,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
@@ -347,7 +347,7 @@ fun SidebarPanel(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Search,
-                        contentDescription = "搜索会话",
+                        contentDescription = "搜索任务",
                         tint = if (showSearch || searchQuery.isNotEmpty()) palette.accent else palette.textMuted,
                         modifier = Modifier.size(16.dp),
                     )
@@ -358,7 +358,7 @@ fun SidebarPanel(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.CreateNewFolder,
-                        contentDescription = "新建工作区",
+                        contentDescription = "新建项目",
                         tint = palette.textMuted,
                         modifier = Modifier.size(16.dp),
                     )
@@ -386,7 +386,7 @@ fun SidebarPanel(
                     Spacer(modifier = Modifier.width(6.dp))
                     Box(modifier = Modifier.weight(1f)) {
                         if (searchQuery.isEmpty()) {
-                            Text("搜索会话或内容…", color = palette.textMuted, fontSize = 12.sp)
+                            Text("搜索任务或内容…", color = palette.textMuted, fontSize = 12.sp)
                         }
                         BasicTextField(
                             value = searchQuery,

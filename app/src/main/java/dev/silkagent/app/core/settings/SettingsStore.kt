@@ -142,7 +142,7 @@ class SettingsStore(private val context: Context) {
             ?: ChatLayoutStyle.DOCUMENT
         val permissionMode = prefs[Keys.PERMISSION_MODE]
             ?.let { runCatching { AgentPermissionMode.valueOf(it) }.getOrNull() }
-            ?: AgentPermissionMode.CREATOR
+            ?: AgentPermissionMode.REQUIRE_APPROVAL
         val privilegeMode = prefs[Keys.PRIVILEGE_MODE]
             ?.let { runCatching { PrivilegeMode.valueOf(it) }.getOrNull() }
             ?: PrivilegeMode.AUTO
@@ -216,7 +216,7 @@ class SettingsStore(private val context: Context) {
                 model = storedModel,
                 models = storedProviderModels,
                 systemPrompt = prefs[Keys.SYSTEM_PROMPT]
-                    ?: "你是 SilkAgent，一个高效、精准、善于拆解任务的原生中文 AI 助手。",
+                    ?: "你是 SilkCode，一个高效、精准、善于拆解任务的原生中文 AI 助手。",
                 temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
             ),
             activeChannelId = prefs[Keys.ACTIVE_CHANNEL_ID] ?: "",

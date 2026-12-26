@@ -92,6 +92,9 @@ import dev.silkagent.app.ui.chat.FloatingTaskDock
 import dev.silkagent.app.ui.chat.SilkChatList
 import dev.silkagent.app.ui.chat.SilkComposer
 import dev.silkagent.app.ui.chat.ToolApprovalDock
+import dev.silkagent.app.ui.codex.CodexDiffPanel
+import dev.silkagent.app.ui.codex.CodexFilesPanel
+import dev.silkagent.app.ui.codex.CodexTerminalInfoPanel
 import dev.silkagent.app.ui.market.PluginMarketCallbacks
 import dev.silkagent.app.ui.motion.LocalSilkMotionEnabled
 import dev.silkagent.app.ui.motion.ProvideSilkMotion
@@ -105,7 +108,6 @@ import dev.silkagent.app.ui.theme.LocalSilkPalette
 import dev.silkagent.app.ui.theme.SilkTheme
 import dev.silkagent.app.ui.workspace.ContextInsightView
 import dev.silkagent.app.ui.workspace.MemoryVaultView
-import dev.silkagent.app.ui.workspace.PrivilegeTerminalView
 import dev.silkagent.app.ui.workspace.SshWorkspaceView
 import dev.silkagent.app.ui.workspace.TaskBoardView
 import dev.silkagent.app.ui.workspace.TrajectoryView
@@ -300,7 +302,7 @@ private fun SilkAgentRoot(
     }
 
     val activeTitle = remember(state.sessions, state.activeSessionId) {
-        state.sessions.firstOrNull { it.id == state.activeSessionId }?.title ?: "新会话"
+        state.sessions.firstOrNull { it.id == state.activeSessionId }?.title ?: "新任务"
     }
     val apiConfigured = remember(state.settings.provider) {
         ModelCatalogHelper.isConfigured(state.settings.provider)
@@ -316,12 +318,12 @@ private fun SilkAgentRoot(
             titleContentColor = palette.textPrimary,
             textContentColor = palette.textSecondary,
             shape = RoundedCornerShape(16.dp),
-            title = { Text("重命名会话", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            title = { Text("重命名任务", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 OutlinedTextField(
                     value = renameDraft,
                     onValueChange = { renameDraft = it },
-                    label = { Text("会话标题", fontSize = 12.sp) },
+                    label = { Text("任务标题", fontSize = 12.sp) },
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -340,7 +342,7 @@ private fun SilkAgentRoot(
                     onClick = {
                         onRenameSession(renameDraft)
                         showRenameDialog = false
-                        showToast("已更新会话标题")
+                        showToast("已更新任务标题")
                     },
                 ) {
                     Text("确定", color = palette.accent, fontWeight = FontWeight.SemiBold)
@@ -814,7 +816,7 @@ private fun ChatWorkspacePane(
                 IconButton(onClick = onNewChat, modifier = Modifier.size(30.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
-                        contentDescription = "新建会话",
+                        contentDescription = "新建任务",
                         tint = palette.textSecondary,
                         modifier = Modifier.size(19.dp),
                     )
@@ -972,6 +974,14 @@ private fun ChatWorkspacePane(
                     }
                 }
 
+                WorkspaceViewTab.FILES -> {
+                    CodexFilesPanel(modifier = Modifier.fillMaxSize())
+                }
+
+                WorkspaceViewTab.DIFF -> {
+                    CodexDiffPanel(modifier = Modifier.fillMaxSize())
+                }
+
                 WorkspaceViewTab.TRAJECTORY -> {
                     TrajectoryView(
                         messages = state.messages,
@@ -1018,13 +1028,9 @@ private fun ChatWorkspacePane(
                 }
 
                 WorkspaceViewTab.TERMINAL -> {
-                    PrivilegeTerminalView(
-                        privilegeStatus = state.privilegeStatus,
-                        snapshot = state.deviceSnapshot,
-                        logs = state.terminalLogs,
-                        onRefreshDevice = onRefreshDevice,
-                        onRequestShizuku = onRequestShizuku,
-                        onRunCommand = onRunTerminal,
+                    // SilkCode v0.1：终端页签只读信息面板，不执行任意 shell（待接审批后受限通道）
+                    CodexTerminalInfoPanel(
+                        approvalModeLabel = state.settings.permissionMode.label,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

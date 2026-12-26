@@ -16,7 +16,10 @@ class SilkKernelTest {
         assertTrue(WorkspaceViewTab.TASKS in tabs)
         assertFalse(WorkspaceViewTab.CONTEXT in tabs)
         assertFalse(WorkspaceViewTab.SSH in tabs)
-        assertFalse(WorkspaceViewTab.TERMINAL in tabs)
+        // SilkCode v0.1：文件/Diff/终端为内置页签，不再走插件门控
+        assertTrue(WorkspaceViewTab.FILES in tabs)
+        assertTrue(WorkspaceViewTab.DIFF in tabs)
+        assertTrue(WorkspaceViewTab.TERMINAL in tabs)
     }
 
     @Test

@@ -38,12 +38,14 @@ enum class WorkspaceViewTab(
     val label: String,
     val requiredPluginId: String? = null,
 ) {
-    CHAT("对话", null),
+    CHAT("任务", null),
+    FILES("文件", null),
+    DIFF("Diff", null),
+    TERMINAL("终端", null),
     TRAJECTORY("轨迹", null),
-    TASKS("任务", PluginIds.KANBAN),
+    TASKS("任务看板", PluginIds.KANBAN),
     CONTEXT("上下文", PluginIds.CONTEXT_INSIGHT),
     SSH("远程", PluginIds.SSH_WORKSPACE),
-    TERMINAL("终端", PluginIds.PRIVILEGE_SHELL),
     MEMORY("记忆", PluginIds.MEMORY_VAULT),
 }
 
@@ -70,10 +72,15 @@ object PluginIds {
     )
 }
 
+/**
+ * Codex 式三档审批（SilkCode v0.1 起，默认请求批准）。
+ * 闸门在 KernelToolBus 真生效：只读拒绝写类工具，请求批准对写类工具弹审批卡，
+ * 完全访问不拦截。读类工具（web_fetch / device_snapshot 等）三档都可直接跑。
+ */
 enum class AgentPermissionMode(val label: String) {
-    STANDARD("标准模式"),
-    CREATOR("创造模式"),
-    FULL("完全权限"),
+    READ_ONLY("只读"),
+    REQUIRE_APPROVAL("请求批准"),
+    FULL_ACCESS("完全访问"),
 }
 
 @Immutable
@@ -83,7 +90,7 @@ data class AgentBotPreset(
     val name: String,
     val model: String,
     val presetId: String = "deepseek",
-    val systemPrompt: String = "你是 SilkAgent，一个高效、精准、善于拆解任务的原生中文 AI 助手。",
+    val systemPrompt: String = "你是 SilkCode，一个高效、精准、善于拆解任务的原生中文 AI 助手。",
     val avatarColorHex: Long = 0xFF6B8AFF,
     val avatarIcon: String = "whale",
     val isFeatured: Boolean = false,
@@ -95,7 +102,7 @@ object DefaultBotPresets {
         name = "总控助手",
         model = "",
         presetId = "relay",
-        systemPrompt = "你是 SilkAgent 总控助手，擅长架构设计、深度推理与多步骤任务编排，始终使用简洁清晰的中文回复。",
+        systemPrompt = "你是 SilkCode 总控助手，擅长架构设计、深度推理与多步骤任务编排，始终使用简洁清晰的中文回复。",
         avatarColorHex = 0xFF6E8BFF,
         avatarIcon = "whale",
         isFeatured = true,
@@ -452,7 +459,7 @@ data class AppSettings(
     val customThemes: List<CustomThemePack> = emptyList(),
     val motionMode: MotionMode = MotionMode.ON,
     val chatLayoutStyle: ChatLayoutStyle = ChatLayoutStyle.DOCUMENT,
-    val permissionMode: AgentPermissionMode = AgentPermissionMode.CREATOR,
+    val permissionMode: AgentPermissionMode = AgentPermissionMode.REQUIRE_APPROVAL,
     val privilegeMode: PrivilegeMode = PrivilegeMode.AUTO,
     val enableFrostedGlass: Boolean = true,
     val contextWindowTokens: Int = 128_000,

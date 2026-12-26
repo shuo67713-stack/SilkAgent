@@ -29,9 +29,17 @@ class KernelToolBusTest {
         val cliToolName = KernelToolBus.pluginToolName("community/net-diag", isCli = true)
         assertTrue(httpToolName.startsWith("plugin_http_"))
         assertTrue(cliToolName.startsWith("plugin_cli_"))
-        assertFalse(KernelToolBus.requiresUserApproval(httpToolName, AgentPermissionMode.CREATOR))
-        assertTrue(KernelToolBus.requiresUserApproval(cliToolName, AgentPermissionMode.CREATOR))
-        assertFalse(KernelToolBus.requiresUserApproval(cliToolName, AgentPermissionMode.FULL))
-        assertTrue(KernelToolBus.requiresUserApproval(httpToolName, AgentPermissionMode.STANDARD))
+        // 请求批准：写类（CLI）弹卡，读类（HTTP）不弹
+        assertFalse(KernelToolBus.requiresUserApproval(httpToolName, AgentPermissionMode.REQUIRE_APPROVAL))
+        assertTrue(KernelToolBus.requiresUserApproval(cliToolName, AgentPermissionMode.REQUIRE_APPROVAL))
+        assertTrue(KernelToolBus.requiresUserApproval("shell_exec", AgentPermissionMode.REQUIRE_APPROVAL))
+        // 完全访问：不拦截
+        assertFalse(KernelToolBus.requiresUserApproval(cliToolName, AgentPermissionMode.FULL_ACCESS))
+        assertFalse(KernelToolBus.isDeniedInMode(cliToolName, AgentPermissionMode.FULL_ACCESS))
+        // 只读：写类直接拒绝，读类放行
+        assertTrue(KernelToolBus.isDeniedInMode(cliToolName, AgentPermissionMode.READ_ONLY))
+        assertTrue(KernelToolBus.isDeniedInMode("memory_save", AgentPermissionMode.READ_ONLY))
+        assertFalse(KernelToolBus.isDeniedInMode(httpToolName, AgentPermissionMode.READ_ONLY))
+        assertFalse(KernelToolBus.requiresUserApproval(cliToolName, AgentPermissionMode.READ_ONLY))
     }
 }
